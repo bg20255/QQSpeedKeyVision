@@ -1,0 +1,21 @@
+# Rust build output
+/target/
+
+# Release packages
+/dist/
+
+# Portable runtime data (config + logs)
+/data/
+config.json
+*.log
+*.tmp
+
+# Local tool metadata
+*.miora
+Thumbs.db
+.DS_Store
+.idea/
+.vscode/
+
+# Internal notes, not part of the public repository
+/docs/internal/
