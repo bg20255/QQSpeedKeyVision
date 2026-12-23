@@ -1,0 +1,132 @@
+{
+  "method": "median idle reference + real lit-minus-idle glow + analytic background unmix",
+  "alignment": {
+    "up": {
+      "file": "up.png",
+      "offset": [
+        0,
+        0
+      ],
+      "ncc": 1.0
+    },
+    "down": {
+      "file": "down.png",
+      "offset": [
+        6,
+        0
+      ],
+      "ncc": 1.0
+    },
+    "right": {
+      "file": "right.png",
+      "offset": [
+        6,
+        0
+      ],
+      "ncc": 1.0
+    },
+    "left": {
+      "file": "left.png",
+      "offset": [
+        24,
+        6
+      ],
+      "ncc": 1.0
+    },
+    "w": {
+      "file": "w.png",
+      "offset": [
+        6,
+        3
+      ],
+      "ncc": 1.0
+    },
+    "ctrl": {
+      "file": "ctrl.png",
+      "offset": [
+        15,
+        -3
+      ],
+      "ncc": 1.0
+    },
+    "r": {
+      "file": "r.png",
+      "offset": [
+        12,
+        0
+      ],
+      "ncc": 1.0
+    },
+    "shift": {
+      "file": "shift.png",
+      "offset": [
+        21,
+        3
+      ],
+      "ncc": 1.0
+    }
+  },
+  "boxes": {
+    "shift": [
+      40,
+      32,
+      265,
+      126
+    ],
+    "w": [
+      265,
+      32,
+      370,
+      126
+    ],
+    "up": [
+      370,
+      32,
+      480,
+      126
+    ],
+    "r": [
+      480,
+      32,
+      596,
+      126
+    ],
+    "ctrl": [
+      40,
+      126,
+      160,
+      222
+    ],
+    "left": [
+      265,
+      126,
+      370,
+      222
+    ],
+    "down": [
+      370,
+      126,
+      480,
+      222
+    ],
+    "right": [
+      480,
+      126,
+      596,
+      222
+    ]
+  },
+  "atlas": {
+    "keys": [
+      1664,
+      632
+    ],
+    "effects": [
+      1664,
+      1520
+    ]
+  },
+  "pixel_scale": 2,
+  "body_pad": 0,
+  "effect_pad": 24
+}
