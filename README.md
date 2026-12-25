@@ -13,9 +13,17 @@
 | --- | --- |
 | ![待机状态](docs/images/overlay-idle.png) | ![按下点亮](docs/images/overlay-lit.png) |
 
-| 编辑模式悬停边框 | 游戏内锁定效果 |
+### 编辑模式
+
+| 悬停边框与四角缩放点 | 拖动缩放（动图） |
 | --- | --- |
-| ![编辑模式悬停边框](docs/images/hover-frame.png) | ![游戏内锁定效果](docs/images/in-game.png) |
+| ![编辑模式悬停边框](docs/images/hover-frame.png) | ![拖动缩放](docs/images/resize.gif) |
+
+### 锁定模式（点击穿透）
+
+![锁定模式演示](docs/images/locked-mode.gif)
+
+### 设置窗口
 
 ![设置窗口](docs/images/settings.png)
 
