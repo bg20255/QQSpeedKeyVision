@@ -6,8 +6,10 @@ use crate::platform::window::wide;
 use std::sync::atomic::{AtomicU32, Ordering};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::HFONT;
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, GetDlgItem, HMENU, SendMessageW, SetWindowTextW, WINDOW_EX_STYLE, WINDOW_STYLE,
+    CreateWindowExW, GetDlgItem, GetWindowTextLengthW, HICON, HMENU, STM_SETICON, SendMessageW,
+    SetWindowTextW, WINDOW_EX_STYLE, WINDOW_STYLE,
 };
 use windows::core::PCWSTR;
 
@@ -25,6 +27,8 @@ pub const SS_NOPREFIX: u32 = 0x0000_0080;
 pub const ES_CENTER: u32 = 0x0000_0001;
 pub const ES_READONLY: u32 = 0x0000_0800;
 pub const ES_AUTOHSCROLL: u32 = 0x0000_0080;
+pub const EM_SETSEL: u32 = 0x00B1;
+pub const EM_SCROLLCARET: u32 = 0x00B7;
 
 pub const TBS_HORZ: u32 = 0x0000_0000;
 pub const TBS_AUTOTICKS: u32 = 0x0000_0001;
@@ -143,6 +147,42 @@ pub fn key_field(parent: HWND, id: usize, x: i32, y: i32, w: i32, h: i32, font: 
         h,
         font,
     )
+}
+
+/// A left-aligned single-line read-only EDIT used for selectable paths.
+pub fn path_field(parent: HWND, id: usize, x: i32, y: i32, w: i32, h: i32, font: HFONT) -> HWND {
+    child(
+        parent,
+        "EDIT",
+        "",
+        ES_READONLY | ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP,
+        id,
+        x,
+        y,
+        w,
+        h,
+        font,
+    )
+}
+
+/// A static control showing an icon at the standard icon size.
+pub fn icon(parent: HWND, icon: HICON, id: usize, x: i32, y: i32, w: i32, h: i32) -> HWND {
+    let hwnd = child(
+        parent,
+        "STATIC",
+        "",
+        0x0000_0003, // SS_ICON
+        id,
+        x,
+        y,
+        w,
+        h,
+        HFONT::default(),
+    );
+    if !hwnd.0.is_null() {
+        send(hwnd, STM_SETICON, icon.0 as usize, 0);
+    }
+    hwnd
 }
 
 pub fn group(
@@ -272,6 +312,19 @@ pub fn get_check(hwnd: HWND) -> bool {
         return false;
     }
     send(hwnd, BM_GETCHECK, 0, 0).0 != 0
+}
+
+/// Scroll a single-line EDIT to its end so the file name stays visible when
+/// the control is narrower than the full path. Effective only while visible.
+pub fn scroll_to_end(hwnd: HWND) {
+    if !hwnd.0.is_null() {
+        let len = unsafe { GetWindowTextLengthW(hwnd) } as usize;
+        unsafe {
+            let _ = SetFocus(Some(hwnd));
+        }
+        send(hwnd, EM_SETSEL, len, len as isize);
+        send(hwnd, EM_SCROLLCARET, 0, 0);
+    }
 }
 
 pub fn tb_set(hwnd: HWND, position: i32) {

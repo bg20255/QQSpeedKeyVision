@@ -4,11 +4,14 @@
 //! Common Controls v6 (enabled via the application manifest + InitCommonControlsEx)
 //! supplies the modern Windows 10/11 visual style for every control.
 
+mod about;
 mod controls;
+
+pub use about::{AboutInfo, AboutWindow};
 
 use crate::core::action::{BIND_ROWS, BindSlot, key_name, key_text, slot_label};
 use crate::core::config::{Config, InteractionMode, OPACITY_MIN, SCALE_MAX, SCALE_MIN};
-use crate::core::messages::MSG_APPLY_CONFIG;
+use crate::core::messages::{MSG_APPLY_CONFIG, MSG_OPEN_ABOUT};
 use crate::core::session::Session;
 use crate::platform::window;
 use anyhow::{Context, Result};
@@ -27,11 +30,10 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClientRect, GetSystemMetrics,
-    GetWindowLongPtrW, IDC_ARROW, LoadCursorW, LoadIconW, MB_ICONINFORMATION, MB_OK, MessageBoxW,
-    PostMessageW, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOWNORMAL,
-    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC,
-    WM_ERASEBKGND, WM_HSCROLL, WM_NCDESTROY, WM_PAINT, WNDCLASSEXW, WS_CAPTION, WS_OVERLAPPED,
-    WS_SYSMENU,
+    GetWindowLongPtrW, IDC_ARROW, LoadCursorW, LoadIconW, PostMessageW, RegisterClassExW,
+    SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOWNORMAL, SetForegroundWindow, SetWindowLongPtrW,
+    ShowWindow, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_HSCROLL, WM_NCDESTROY,
+    WM_PAINT, WNDCLASSEXW, WS_CAPTION, WS_OVERLAPPED, WS_SYSMENU,
 };
 use windows::core::PCWSTR;
 
@@ -483,7 +485,9 @@ impl SettingsWindow {
                 self.set_info("已恢复全部默认设置");
                 self.notify_apply();
             }
-            IDC_ABOUT => self.show_about(),
+            IDC_ABOUT => unsafe {
+                let _ = PostMessageW(Some(self.msg_hwnd), MSG_OPEN_ABOUT, WPARAM(0), LPARAM(0));
+            },
             IDC_CLOSE => self.hide(),
             _ => {}
         }
@@ -513,48 +517,6 @@ impl SettingsWindow {
                 &format!("{pos}%"),
             );
             self.notify_apply();
-        }
-    }
-
-    fn show_about(&self) {
-        let (config_path, log_path, portable, hotkeys) = {
-            let session = self.session.borrow();
-            (
-                session.config_path.clone(),
-                session.log_path.clone(),
-                session.portable,
-                session.hotkeys_ok,
-            )
-        };
-        let hk = |ok: bool| {
-            if ok {
-                "正常"
-            } else {
-                "被占用（请用托盘/设置操作）"
-            }
-        };
-        let storage_mode = if portable {
-            "便携（exe 同目录 data）"
-        } else {
-            "用户目录（AppData）"
-        };
-        let text = format!(
-            "QSpeedKeyVision {}\n\nQQ飞车透明键位显示 · 原生 Win32 / GDI 实现\n默认映射：前进 ↑ / W，减速 ↓ / S，左转 ← / A，右转 → / D，漂移 Shift / Q，氮气 Ctrl / E，复位 R / 无\n改键时按 Delete 可清空，按 Esc 取消\n\n编辑模式：悬停显示边框，可拖动 / 缩放，右键打开菜单\n锁定模式：固定位置，整块点击穿透\n\n数据模式：{storage_mode}\n配置文件：{}\n日志文件：{}\n热键：Ctrl+Alt+F8 {} / Ctrl+Alt+F9 {}\n\n运行权限：默认以管理员身份启动（UAC），无需手动设置。\n若游戏内仍不显示键位，通常与游戏权限或全屏模式有关，可改用无边框 / 窗口模式。",
-            env!("CARGO_PKG_VERSION"),
-            config_path.display(),
-            log_path.display(),
-            hk(hotkeys[0]),
-            hk(hotkeys[1]),
-        );
-        let title = window::wide("关于 QSpeedKeyVision");
-        let body = window::wide(&text);
-        unsafe {
-            MessageBoxW(
-                Some(self.hwnd),
-                PCWSTR(body.as_ptr()),
-                PCWSTR(title.as_ptr()),
-                MB_OK | MB_ICONINFORMATION,
-            );
         }
     }
 

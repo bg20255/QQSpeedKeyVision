@@ -1,0 +1,550 @@
+//! Native "About & updates" window: repository / update / feedback links,
+//! selectable config & log paths with copy / reveal actions, and a one-click
+//! diagnostics block for issue reports.
+
+use super::controls as ctl;
+use crate::platform::window::{self, copy_to_clipboard, open_url, reveal_in_explorer};
+use anyhow::{Context, Result};
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Once;
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_WINDOW, CreateFontW, DEFAULT_CHARSET,
+    DEFAULT_PITCH, DeleteObject, EndPaint, FW_SEMIBOLD, FillRect, GetSysColorBrush, HDC, HFONT,
+    SetBkMode, SetTextColor, TRANSPARENT,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClientRect, GetSystemMetrics,
+    GetWindowLongPtrW, HICON, IDC_ARROW, IMAGE_ICON, LR_DEFAULTCOLOR, LoadCursorW, LoadIconW,
+    LoadImageW, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOWNORMAL,
+    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC,
+    WM_ERASEBKGND, WM_NCDESTROY, WM_PAINT, WNDCLASSEXW, WS_CAPTION, WS_OVERLAPPED, WS_SYSMENU,
+};
+use windows::core::PCWSTR;
+
+const CLASS_NAME: &str = "QSpeedKeyVisionAboutWindow";
+const TITLE: &str = "关于与更新 · QSpeedKeyVision";
+const CLIENT_W: i32 = 560;
+const CLIENT_H: i32 = 296;
+
+const REPO_URL: &str = "https://github.com/bg20255/QSpeedKeyVision";
+const LATEST_RELEASE_URL: &str = "https://github.com/bg20255/QSpeedKeyVision/releases/latest";
+const ISSUES_URL: &str = "https://github.com/bg20255/QSpeedKeyVision/issues";
+
+const IDC_ICON: usize = 500;
+const IDC_TITLE: usize = 501;
+const IDC_TAGLINE: usize = 502;
+const IDC_REPO: usize = 510;
+const IDC_UPDATE: usize = 511;
+const IDC_FEEDBACK: usize = 512;
+const IDC_GROUP: usize = 513;
+const IDC_CONFIG_PATH: usize = 520;
+const IDC_CONFIG_COPY: usize = 521;
+const IDC_CONFIG_OPEN: usize = 522;
+const IDC_LOG_PATH: usize = 523;
+const IDC_LOG_COPY: usize = 524;
+const IDC_LOG_OPEN: usize = 525;
+const IDC_STATUS: usize = 530;
+const IDC_DIAG_COPY: usize = 531;
+const IDC_HINT: usize = 532;
+const IDC_CLOSE: usize = 533;
+
+const BN_CLICKED: u32 = 0;
+
+/// Runtime facts displayed in the About window and exported as diagnostics.
+#[derive(Clone)]
+pub struct AboutInfo {
+    pub config_path: PathBuf,
+    pub log_path: PathBuf,
+    pub portable: bool,
+    pub hotkeys: [bool; 2],
+}
+
+impl AboutInfo {
+    fn mode_label(&self) -> &'static str {
+        if self.portable {
+            "便携（exe 同目录 data）"
+        } else {
+            "用户目录（AppData）"
+        }
+    }
+
+    fn mode_short(&self) -> &'static str {
+        if self.portable {
+            "便携 data"
+        } else {
+            "AppData"
+        }
+    }
+
+    fn hotkey_status(&self) -> &'static str {
+        match self.hotkeys {
+            [true, true] => "F8 / F9 正常",
+            [false, true] => "F8 被占用，F9 正常",
+            [true, false] => "F8 正常，F9 被占用",
+            [false, false] => "F8 / F9 均被占用",
+        }
+    }
+
+    fn hotkey_pair(&self) -> (&'static str, &'static str) {
+        (
+            if self.hotkeys[0] {
+                "正常"
+            } else {
+                "被占用"
+            },
+            if self.hotkeys[1] {
+                "正常"
+            } else {
+                "被占用"
+            },
+        )
+    }
+
+    /// One-line status shown above the bottom buttons.
+    pub fn status_line(&self) -> String {
+        format!(
+            "状态：{} · 热键 {} · 管理员权限",
+            self.mode_short(),
+            self.hotkey_status()
+        )
+    }
+
+    /// Plain-text diagnostics for pasting into a GitHub issue.
+    pub fn diagnostics_text(&self) -> String {
+        let (f8, f9) = self.hotkey_pair();
+        format!(
+            "QSpeedKeyVision {}\n数据模式：{}\n配置文件：{}\n日志文件：{}\n热键：Ctrl+Alt+F8 {} / Ctrl+Alt+F9 {}\n运行权限：管理员（清单 requireAdministrator）",
+            env!("CARGO_PKG_VERSION"),
+            self.mode_label(),
+            self.config_path.display(),
+            self.log_path.display(),
+            f8,
+            f9
+        )
+    }
+}
+
+pub struct AboutWindow {
+    hwnd: HWND,
+    font: HFONT,
+    title_font: HFONT,
+    info: Option<AboutInfo>,
+}
+
+static REGISTER_CLASS: Once = Once::new();
+
+impl AboutWindow {
+    pub fn create() -> Result<Rc<RefCell<Self>>> {
+        register_class()?;
+        let dpi = unsafe { GetDpiForSystem() }.max(96);
+        let scale = dpi as f32 / 96.0;
+        ctl::set_ui_scale(scale);
+        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: (CLIENT_W as f32 * scale).round() as i32,
+            bottom: (CLIENT_H as f32 * scale).round() as i32,
+        };
+        unsafe {
+            AdjustWindowRectExForDpi(&mut rect, style, false, Default::default(), dpi)
+                .context("AdjustWindowRectExForDpi failed")?;
+        }
+        let outer_w = rect.right - rect.left;
+        let outer_h = rect.bottom - rect.top;
+        let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+        let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+        let x = ((screen_w - outer_w) / 2).max(0);
+        let y = ((screen_h - outer_h) / 2).max(0);
+
+        let module = unsafe { GetModuleHandleW(None) }.context("GetModuleHandleW failed")?;
+        let class_w = window::wide(CLASS_NAME);
+        let title_w = window::wide(TITLE);
+        let hwnd = unsafe {
+            CreateWindowExW(
+                Default::default(),
+                PCWSTR(class_w.as_ptr()),
+                PCWSTR(title_w.as_ptr()),
+                style,
+                x,
+                y,
+                outer_w,
+                outer_h,
+                None,
+                None,
+                Some(HINSTANCE(module.0)),
+                None,
+            )
+        }
+        .context("CreateWindowExW(about) failed")?;
+
+        let font = super::create_ui_font();
+        let title_font = create_title_font();
+        let window = Rc::new(RefCell::new(Self {
+            hwnd,
+            font,
+            title_font,
+            info: None,
+        }));
+        let ptr = Rc::as_ptr(&window) as isize;
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr);
+        }
+        window.borrow_mut().build_controls();
+        Ok(window)
+    }
+
+    pub fn open(&mut self, info: AboutInfo) {
+        self.refresh(&info);
+        self.info = Some(info);
+        self.set_hint("");
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_SHOWNORMAL);
+            let _ = SetForegroundWindow(self.hwnd);
+        }
+        ctl::scroll_to_end(ctl::control(self.hwnd, IDC_CONFIG_PATH));
+        ctl::scroll_to_end(ctl::control(self.hwnd, IDC_LOG_PATH));
+        unsafe {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(ctl::control(
+                self.hwnd, IDC_CLOSE,
+            )));
+        }
+    }
+
+    fn hide(&mut self) {
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+    }
+
+    fn build_controls(&mut self) {
+        let h = self.hwnd;
+        let f = self.font;
+        let title = format!("QSpeedKeyVision {}", env!("CARGO_PKG_VERSION"));
+        let icon = unsafe { GetModuleHandleW(None) }
+            .ok()
+            .map(|m| {
+                let px = (32.0 * ctl::ui_scale()).round() as i32;
+                unsafe {
+                    LoadImageW(
+                        Some(HINSTANCE(m.0)),
+                        PCWSTR(std::ptr::without_provenance(1usize)),
+                        IMAGE_ICON,
+                        px,
+                        px,
+                        LR_DEFAULTCOLOR,
+                    )
+                }
+            })
+            .and_then(|r| r.ok())
+            .map(|handle| HICON(handle.0))
+            .unwrap_or_default();
+
+        ctl::icon(h, icon, IDC_ICON, 20, 18, 32, 32);
+        ctl::label(h, &title, IDC_TITLE, 62, 15, 320, 26, self.title_font);
+        ctl::label(
+            h,
+            "开源免费 · 个人工具，如遇付费购买请退款",
+            IDC_TAGLINE,
+            62,
+            44,
+            420,
+            18,
+            f,
+        );
+        ctl::button(h, "GitHub 仓库", IDC_REPO, 20, 76, 112, 28, f);
+        ctl::button(h, "检查更新", IDC_UPDATE, 142, 76, 100, 28, f);
+        ctl::button(h, "反馈 / 提建议", IDC_FEEDBACK, 252, 76, 118, 28, f);
+
+        ctl::group(h, "运行环境与路径", IDC_GROUP, 14, 116, 532, 124, f);
+        ctl::label(h, "配置", 0, 28, 137, 40, 18, f);
+        ctl::path_field(h, IDC_CONFIG_PATH, 72, 134, 352, 24, f);
+        ctl::button(h, "复制", IDC_CONFIG_COPY, 430, 133, 48, 26, f);
+        ctl::button(h, "打开", IDC_CONFIG_OPEN, 484, 133, 48, 26, f);
+
+        ctl::label(h, "日志", 0, 28, 171, 40, 18, f);
+        ctl::path_field(h, IDC_LOG_PATH, 72, 168, 352, 24, f);
+        ctl::button(h, "复制", IDC_LOG_COPY, 430, 167, 48, 26, f);
+        ctl::button(h, "打开", IDC_LOG_OPEN, 484, 167, 48, 26, f);
+
+        ctl::label(h, "", IDC_STATUS, 28, 200, 504, 18, f);
+
+        ctl::button(h, "复制诊断信息", IDC_DIAG_COPY, 20, 252, 124, 28, f);
+        ctl::label(h, "", IDC_HINT, 156, 257, 280, 18, f);
+        ctl::button(h, "关闭", IDC_CLOSE, 452, 252, 88, 28, f);
+    }
+
+    fn refresh(&self, info: &AboutInfo) {
+        ctl::set_text(
+            ctl::control(self.hwnd, IDC_CONFIG_PATH),
+            &info.config_path.display().to_string(),
+        );
+        ctl::set_text(
+            ctl::control(self.hwnd, IDC_LOG_PATH),
+            &info.log_path.display().to_string(),
+        );
+        ctl::set_text(ctl::control(self.hwnd, IDC_STATUS), &info.status_line());
+    }
+
+    fn set_hint(&self, text: &str) {
+        ctl::set_text(ctl::control(self.hwnd, IDC_HINT), text);
+    }
+
+    fn path_of(&self, config: bool) -> Option<PathBuf> {
+        self.info.as_ref().map(|info| {
+            if config {
+                info.config_path.clone()
+            } else {
+                info.log_path.clone()
+            }
+        })
+    }
+
+    fn copy_value(&mut self, text: String, ok_hint: &str) {
+        match copy_to_clipboard(&text) {
+            Ok(()) => self.set_hint(ok_hint),
+            Err(err) => {
+                log::warn!("clipboard copy failed: {err:#}");
+                self.set_hint("复制失败");
+            }
+        }
+    }
+
+    fn reveal_path(&mut self, config: bool) {
+        let Some(path) = self.path_of(config) else {
+            return;
+        };
+        if let Err(err) = reveal_in_explorer(&path) {
+            log::warn!("reveal {} failed: {err:#}", path.display());
+            self.set_hint("打开失败");
+        }
+    }
+
+    fn open_link(&mut self, url: &str) {
+        if let Err(err) = open_url(url) {
+            log::warn!("open {url} failed: {err:#}");
+            self.set_hint("无法打开浏览器");
+        }
+    }
+
+    fn on_command(&mut self, id: usize, code: u32) {
+        if code != BN_CLICKED {
+            return;
+        }
+        match id {
+            IDC_REPO => self.open_link(REPO_URL),
+            IDC_UPDATE => self.open_link(LATEST_RELEASE_URL),
+            IDC_FEEDBACK => self.open_link(ISSUES_URL),
+            IDC_CONFIG_COPY => {
+                if let Some(path) = self.path_of(true) {
+                    self.copy_value(path.display().to_string(), "已复制配置路径");
+                }
+            }
+            IDC_LOG_COPY => {
+                if let Some(path) = self.path_of(false) {
+                    self.copy_value(path.display().to_string(), "已复制日志路径");
+                }
+            }
+            IDC_CONFIG_OPEN => self.reveal_path(true),
+            IDC_LOG_OPEN => self.reveal_path(false),
+            IDC_DIAG_COPY => {
+                if let Some(info) = &self.info {
+                    self.copy_value(info.diagnostics_text(), "已复制诊断信息");
+                }
+            }
+            IDC_CLOSE => self.hide(),
+            _ => {}
+        }
+    }
+
+    fn wnd_proc(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        match msg {
+            WM_COMMAND => {
+                let id = wparam.0 & 0xFFFF;
+                let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
+                self.on_command(id, code);
+                LRESULT(0)
+            }
+            WM_CLOSE => {
+                self.hide();
+                LRESULT(0)
+            }
+            WM_ERASEBKGND => {
+                let mut rect = RECT::default();
+                unsafe {
+                    let _ = GetClientRect(self.hwnd, &mut rect);
+                    let brush = GetSysColorBrush(COLOR_WINDOW);
+                    FillRect(HDC(wparam.0 as *mut core::ffi::c_void), &rect, brush);
+                }
+                LRESULT(1)
+            }
+            WM_PAINT => {
+                let mut ps = windows::Win32::Graphics::Gdi::PAINTSTRUCT::default();
+                unsafe {
+                    let _ = BeginPaint(self.hwnd, &mut ps);
+                    let _ = EndPaint(self.hwnd, &ps);
+                }
+                LRESULT(0)
+            }
+            _ => unsafe { DefWindowProcW(self.hwnd, msg, wparam, lparam) },
+        }
+    }
+}
+
+impl Drop for AboutWindow {
+    fn drop(&mut self) {
+        if !self.hwnd.0.is_null() {
+            unsafe {
+                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+                let _ = DestroyWindow(self.hwnd);
+            }
+            self.hwnd = HWND::default();
+        }
+        for font in [self.font, self.title_font] {
+            if !font.0.is_null() {
+                unsafe {
+                    let _ = DeleteObject(font.into());
+                }
+            }
+        }
+        self.font = HFONT::default();
+        self.title_font = HFONT::default();
+    }
+}
+
+fn create_title_font() -> HFONT {
+    let face = window::wide("Microsoft YaHei UI");
+    let height = (-19.0 * ctl::ui_scale()).round() as i32;
+    unsafe {
+        CreateFontW(
+            height,
+            0,
+            0,
+            0,
+            FW_SEMIBOLD.0 as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            windows::Win32::Graphics::Gdi::FONT_OUTPUT_PRECISION(0),
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            DEFAULT_PITCH.0 as u32,
+            PCWSTR(face.as_ptr()),
+        )
+    }
+}
+
+fn register_class() -> Result<()> {
+    let mut result = Ok(());
+    REGISTER_CLASS.call_once(|| {
+        let module = match unsafe { GetModuleHandleW(None) } {
+            Ok(m) => m,
+            Err(err) => {
+                result = Err(anyhow::anyhow!("GetModuleHandleW failed: {err:?}"));
+                return;
+            }
+        };
+        let class_w = window::wide(CLASS_NAME);
+        // Resource icon ID 1 is the multi-size icon embedded by build.rs.
+        let icon = unsafe {
+            LoadIconW(
+                Some(HINSTANCE(module.0)),
+                PCWSTR(std::ptr::without_provenance(1usize)),
+            )
+        }
+        .unwrap_or_default();
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(about_proc),
+            hInstance: HINSTANCE(module.0),
+            hIcon: icon,
+            hIconSm: icon,
+            hCursor: unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() },
+            lpszClassName: PCWSTR(class_w.as_ptr()),
+            ..Default::default()
+        };
+        if unsafe { RegisterClassExW(&wc) } == 0 {
+            result = Err(anyhow::anyhow!("RegisterClassExW(about) failed"));
+        }
+    });
+    result
+}
+
+unsafe extern "system" fn about_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_NCDESTROY {
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+    }
+    let raw = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const RefCell<AboutWindow>;
+    if raw.is_null() {
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
+    // Static and read-only edit painting can re-enter while text is updated;
+    // answer the colour request without borrowing the window.
+    if msg == WM_CTLCOLORSTATIC {
+        let dc = HDC(wparam.0 as *mut core::ffi::c_void);
+        unsafe {
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, COLORREF(0));
+        }
+        return LRESULT(unsafe { GetSysColorBrush(COLOR_WINDOW) }.0 as isize);
+    }
+    let cell = unsafe { &*raw };
+    match cell.try_borrow_mut() {
+        Ok(mut window) => window.wnd_proc(msg, wparam, lparam),
+        Err(_) => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(portable: bool, hotkeys: [bool; 2]) -> AboutInfo {
+        AboutInfo {
+            config_path: PathBuf::from(r"E:\data\config.json"),
+            log_path: PathBuf::from(r"E:\data\logs\qspeed-keyvision.log"),
+            portable,
+            hotkeys,
+        }
+    }
+
+    #[test]
+    fn status_line_marks_portable_and_available_hotkeys() {
+        assert_eq!(
+            sample(true, [true, true]).status_line(),
+            "状态：便携 data · 热键 F8 / F9 正常 · 管理员权限"
+        );
+    }
+
+    #[test]
+    fn status_line_reports_unavailable_hotkeys_and_appdata_mode() {
+        assert_eq!(
+            sample(false, [false, true]).status_line(),
+            "状态：AppData · 热键 F8 被占用，F9 正常 · 管理员权限"
+        );
+    }
+
+    #[test]
+    fn diagnostics_contains_version_paths_hotkeys_and_permission() {
+        let text = sample(true, [true, false]).diagnostics_text();
+        assert!(text.contains(env!("CARGO_PKG_VERSION")));
+        assert!(text.contains(r"E:\data\config.json"));
+        assert!(text.contains(r"E:\data\logs\qspeed-keyvision.log"));
+        assert!(text.contains("Ctrl+Alt+F8 正常 / Ctrl+Alt+F9 被占用"));
+        assert!(text.contains("管理员"));
+    }
+}

@@ -1,12 +1,17 @@
 //! Win32 helpers shared by the overlay, tray, settings window and bootstrap.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::path::Path;
 use std::sync::Once;
-use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Foundation::{HANDLE, HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ScreenToClient,
 };
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+};
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::Controls::{
     ICC_BAR_CLASSES, ICC_STANDARD_CLASSES, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX,
     InitCommonControlsEx,
@@ -116,6 +121,79 @@ pub fn open_folder(path: &Path) -> Result<()> {
         anyhow::bail!("ShellExecuteW failed ({:?})", result.0);
     }
     Ok(())
+}
+
+/// Open an https URL with the user's default browser.
+pub fn open_url(url: &str) -> Result<()> {
+    let verb = wide("open");
+    let target = wide(url);
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(target.as_ptr()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    if result.0 as isize <= 32 {
+        anyhow::bail!("ShellExecuteW failed ({:?})", result.0);
+    }
+    Ok(())
+}
+
+/// Reveal `path` in File Explorer with the file selected; falls back to its
+/// parent folder when the file does not exist yet.
+pub fn reveal_in_explorer(path: &Path) -> Result<()> {
+    if !path.exists() {
+        if let Some(parent) = path.parent() {
+            return open_folder(parent);
+        }
+        anyhow::bail!("路径不存在：{}", path.display());
+    }
+    let verb = wide("open");
+    let exe = wide("explorer.exe");
+    let args = wide(&format!("/select,\"{}\"", path.display()));
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(exe.as_ptr()),
+            PCWSTR(args.as_ptr()),
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    if result.0 as isize <= 32 {
+        anyhow::bail!("ShellExecuteW failed ({:?})", result.0);
+    }
+    Ok(())
+}
+
+/// Copy `text` to the clipboard as `CF_UNICODETEXT`.
+pub fn copy_to_clipboard(text: &str) -> Result<()> {
+    let mut units: Vec<u16> = text.encode_utf16().collect();
+    units.push(0);
+    let bytes = units.len() * std::mem::size_of::<u16>();
+    unsafe {
+        OpenClipboard(None).context("OpenClipboard failed")?;
+        let result = (|| -> Result<()> {
+            EmptyClipboard().context("EmptyClipboard failed")?;
+            let handle = GlobalAlloc(GMEM_MOVEABLE, bytes).context("GlobalAlloc failed")?;
+            let ptr = GlobalLock(handle) as *mut u16;
+            if ptr.is_null() {
+                anyhow::bail!("GlobalLock failed");
+            }
+            std::ptr::copy_nonoverlapping(units.as_ptr(), ptr, units.len());
+            let _ = GlobalUnlock(handle);
+            SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(handle.0)))
+                .context("SetClipboardData failed")?;
+            Ok(())
+        })();
+        let _ = CloseClipboard();
+        result
+    }
 }
 
 pub fn fatal_dialog(title: &str, message: &str) {

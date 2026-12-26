@@ -7,7 +7,7 @@ use crate::core::config::{
 };
 use crate::core::messages::{
     MSG_APPLY_CONFIG, MSG_CAPTURED, MSG_CONTEXT_MENU, MSG_KEY_DOWN, MSG_KEY_UP, MSG_MENU_OPEN,
-    MSG_OPEN_SETTINGS, MSG_OVERLAY_MOVED, MSG_TRAY,
+    MSG_OPEN_ABOUT, MSG_OPEN_SETTINGS, MSG_OVERLAY_MOVED, MSG_TRAY,
 };
 use crate::core::session::Session;
 use crate::platform::keyboard_hook::KeyboardHook;
@@ -15,7 +15,7 @@ use crate::platform::tray::TrayIcon;
 use crate::platform::window::{cursor_pos, warn_dialog, wide};
 use crate::render::atlas::Atlas;
 use crate::render::overlay::Overlay;
-use crate::settings::SettingsWindow;
+use crate::settings::{AboutInfo, AboutWindow, SettingsWindow};
 use anyhow::{Context, Result};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -50,6 +50,7 @@ const CMD_TOGGLE_LOCK: u32 = 2;
 const CMD_SETTINGS: u32 = 3;
 const CMD_OPEN_CONFIG: u32 = 4;
 const CMD_EXIT: u32 = 5;
+const CMD_ABOUT: u32 = 6;
 const CMD_SCALE_BASE: u32 = 200; // + percentage (e.g. 300 => 100%)
 const SCALE_PRESETS: [u32; 7] = [60, 80, 100, 120, 150, 180, 200];
 
@@ -66,6 +67,7 @@ pub struct QSpeedApp {
     session: Rc<RefCell<Session>>,
     overlay: Rc<RefCell<Overlay>>,
     settings: Rc<RefCell<SettingsWindow>>,
+    about: Rc<RefCell<AboutWindow>>,
     _tray: Option<TrayIcon>,
     _hook: KeyboardHook,
     /// Bit per `BindSlot` (14 slots) currently held. Tracking slots rather
@@ -105,6 +107,7 @@ impl QSpeedApp {
         );
         let overlay = Overlay::create(atlas, msg_hwnd, &config.window)?;
         let settings = SettingsWindow::create(msg_hwnd, Rc::clone(&session))?;
+        let about = AboutWindow::create()?;
         let tray = match TrayIcon::install(
             msg_hwnd,
             &assets_dir.join("branding").join("icon.ico"),
@@ -140,6 +143,7 @@ impl QSpeedApp {
             session,
             overlay,
             settings,
+            about,
             _tray: tray,
             _hook: hook,
             pressed_slots: 0,
@@ -278,6 +282,10 @@ impl QSpeedApp {
             }
             MSG_OPEN_SETTINGS => {
                 self.settings.borrow_mut().open();
+                LRESULT(0)
+            }
+            MSG_OPEN_ABOUT => {
+                self.open_about();
                 LRESULT(0)
             }
             WM_HOTKEY => {
@@ -524,6 +532,19 @@ impl QSpeedApp {
         }
     }
 
+    fn open_about(&mut self) {
+        let info = {
+            let session = self.session.borrow();
+            AboutInfo {
+                config_path: session.config_path.clone(),
+                log_path: session.log_path.clone(),
+                portable: session.portable,
+                hotkeys: session.hotkeys_ok,
+            }
+        };
+        self.about.borrow_mut().open(info);
+    }
+
     fn build_menu(&self) -> Option<windows::Win32::UI::WindowsAndMessaging::HMENU> {
         let menu = unsafe { CreatePopupMenu() }.ok()?;
         let visible = self.overlay.borrow().is_visible();
@@ -566,6 +587,7 @@ impl QSpeedApp {
             append_item(menu, "设置…", CMD_SETTINGS, false);
             append_item(menu, "打开配置目录", CMD_OPEN_CONFIG, false);
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR(std::ptr::null()));
+            append_item(menu, "关于与更新…", CMD_ABOUT, false);
             append_item(menu, "退出", CMD_EXIT, false);
         }
         Some(menu)
@@ -577,6 +599,7 @@ impl QSpeedApp {
             CMD_TOGGLE_LOCK => self.toggle_locked(),
             CMD_SETTINGS => self.settings.borrow_mut().open(),
             CMD_OPEN_CONFIG => self.open_config_dir(),
+            CMD_ABOUT => self.open_about(),
             CMD_EXIT => {
                 self.persist();
                 unsafe {

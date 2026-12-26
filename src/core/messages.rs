@@ -22,3 +22,5 @@ pub const MSG_OPEN_SETTINGS: u32 = WM_APP + 9;
 /// Internal: show the tray/context popup menu. Handled without holding the
 /// application borrow so key/hotkey messages keep flowing while it is open.
 pub const MSG_MENU_OPEN: u32 = WM_APP + 10;
+/// Open the About & updates window (from menu or the settings About button).
+pub const MSG_OPEN_ABOUT: u32 = WM_APP + 11;
