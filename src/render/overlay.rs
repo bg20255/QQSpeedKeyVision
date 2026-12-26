@@ -273,18 +273,13 @@ impl Overlay {
         }
     }
 
-    /// Initial placement used when no saved position exists: bottom-right of
-    /// the primary work area, clear of the taskbar.
+    /// Initial placement used when no saved position exists: horizontally
+    /// centred along the bottom of the primary work area, clear of the taskbar.
     fn default_position(&self) -> (i32, i32) {
         let (width, height) = self.physical_size();
         let area = crate::platform::window::primary_work_area();
-        clamp_to_area(
-            area.right - width - 24,
-            area.bottom - height - 24,
-            width,
-            height,
-            area,
-        )
+        let x = area.left + (area.right - area.left - width) / 2;
+        clamp_to_area(x, area.bottom - height - 24, width, height, area)
     }
 
     /// Move back to the default bottom-right placement (used after restoring
