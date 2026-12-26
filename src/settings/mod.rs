@@ -291,7 +291,7 @@ impl SettingsWindow {
         );
         ctl::label(
             h,
-            "Ctrl+Alt+F8 显隐 · Ctrl+Alt+F9 编辑 / 锁定 · 关闭窗口后仍在托盘运行",
+            "Ctrl+Alt+F8 显隐；Ctrl+Alt+F9 编辑/锁定；关闭窗口后仍在托盘运行",
             IDC_FOOTNOTE,
             28,
             540,

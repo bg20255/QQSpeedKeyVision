@@ -3,6 +3,7 @@
 //! diagnostics block for issue reports.
 
 use super::controls as ctl;
+use crate::platform::update::{UpdateStatus, check_for_update};
 use crate::platform::window::{self, copy_to_clipboard, open_url, reveal_in_explorer};
 use anyhow::{Context, Result};
 use std::cell::RefCell;
@@ -20,20 +21,24 @@ use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClientRect, GetSystemMetrics,
     GetWindowLongPtrW, HICON, IDC_ARROW, IMAGE_ICON, LR_DEFAULTCOLOR, LoadCursorW, LoadIconW,
-    LoadImageW, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOWNORMAL,
-    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC,
-    WM_ERASEBKGND, WM_NCDESTROY, WM_PAINT, WNDCLASSEXW, WS_CAPTION, WS_OVERLAPPED, WS_SYSMENU,
+    LoadImageW, PostMessageW, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOWNORMAL,
+    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, WM_APP, WM_CLOSE, WM_COMMAND,
+    WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_NCDESTROY, WM_PAINT, WNDCLASSEXW, WS_CAPTION,
+    WS_OVERLAPPED, WS_SYSMENU,
 };
 use windows::core::PCWSTR;
 
 const CLASS_NAME: &str = "QSpeedKeyVisionAboutWindow";
-const TITLE: &str = "关于与更新 · QSpeedKeyVision";
+const TITLE: &str = "关于 QSpeedKeyVision";
 const CLIENT_W: i32 = 560;
 const CLIENT_H: i32 = 296;
 
 const REPO_URL: &str = "https://github.com/bg20255/QSpeedKeyVision";
-const LATEST_RELEASE_URL: &str = "https://github.com/bg20255/QSpeedKeyVision/releases/latest";
 const ISSUES_URL: &str = "https://github.com/bg20255/QSpeedKeyVision/issues";
+
+/// Posted to the About window when the background release check finishes;
+/// lParam carries a `Box<UpdateStatus>`.
+const WM_UPDATE_CHECKED: u32 = WM_APP + 0x40;
 
 const IDC_ICON: usize = 500;
 const IDC_TITLE: usize = 501;
@@ -67,17 +72,17 @@ pub struct AboutInfo {
 impl AboutInfo {
     fn mode_label(&self) -> &'static str {
         if self.portable {
-            "便携（exe 同目录 data）"
+            "便携模式（程序同目录 data）"
         } else {
-            "用户目录（AppData）"
+            "用户目录模式（AppData）"
         }
     }
 
     fn mode_short(&self) -> &'static str {
         if self.portable {
-            "便携 data"
+            "便携模式（程序目录）"
         } else {
-            "AppData"
+            "用户目录模式（AppData）"
         }
     }
 
@@ -108,7 +113,7 @@ impl AboutInfo {
     /// One-line status shown above the bottom buttons.
     pub fn status_line(&self) -> String {
         format!(
-            "状态：{} · 热键 {} · 管理员权限",
+            "状态：{}；热键 {}；管理员权限",
             self.mode_short(),
             self.hotkey_status()
         )
@@ -118,7 +123,7 @@ impl AboutInfo {
     pub fn diagnostics_text(&self) -> String {
         let (f8, f9) = self.hotkey_pair();
         format!(
-            "QSpeedKeyVision {}\n数据模式：{}\n配置文件：{}\n日志文件：{}\n热键：Ctrl+Alt+F8 {} / Ctrl+Alt+F9 {}\n运行权限：管理员（清单 requireAdministrator）",
+            "QSpeedKeyVision {}\n数据模式：{}\n配置文件：{}\n日志文件：{}\n热键：Ctrl+Alt+F8 {}，Ctrl+Alt+F9 {}\n运行权限：管理员（清单 requireAdministrator）",
             env!("CARGO_PKG_VERSION"),
             self.mode_label(),
             self.config_path.display(),
@@ -134,6 +139,7 @@ pub struct AboutWindow {
     font: HFONT,
     title_font: HFONT,
     info: Option<AboutInfo>,
+    checking: bool,
 }
 
 static REGISTER_CLASS: Once = Once::new();
@@ -190,6 +196,7 @@ impl AboutWindow {
             font,
             title_font,
             info: None,
+            checking: false,
         }));
         let ptr = Rc::as_ptr(&window) as isize;
         unsafe {
@@ -202,7 +209,6 @@ impl AboutWindow {
     pub fn open(&mut self, info: AboutInfo) {
         self.refresh(&info);
         self.info = Some(info);
-        self.set_hint("");
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_SHOWNORMAL);
             let _ = SetForegroundWindow(self.hwnd);
@@ -249,7 +255,7 @@ impl AboutWindow {
         ctl::label(h, &title, IDC_TITLE, 62, 15, 320, 26, self.title_font);
         ctl::label(
             h,
-            "开源免费 · 个人工具，如遇付费购买请退款",
+            "本项目开源免费。通过付费渠道获取的，请向对方申请退款。",
             IDC_TAGLINE,
             62,
             44,
@@ -338,7 +344,7 @@ impl AboutWindow {
         }
         match id {
             IDC_REPO => self.open_link(REPO_URL),
-            IDC_UPDATE => self.open_link(LATEST_RELEASE_URL),
+            IDC_UPDATE => self.start_update_check(),
             IDC_FEEDBACK => self.open_link(ISSUES_URL),
             IDC_CONFIG_COPY => {
                 if let Some(path) = self.path_of(true) {
@@ -362,12 +368,69 @@ impl AboutWindow {
         }
     }
 
+    /// Start a background release check. The outcome comes back as
+    /// `WM_UPDATE_CHECKED` so the UI thread never blocks on the network.
+    fn start_update_check(&mut self) {
+        if self.checking {
+            return;
+        }
+        self.checking = true;
+        ctl::set_text(ctl::control(self.hwnd, IDC_UPDATE), "正在检查…");
+        self.set_hint("正在检查更新…");
+        let hwnd = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+            let status = check_for_update(env!("CARGO_PKG_VERSION"));
+            if let UpdateStatus::Failed(reason) = &status {
+                log::warn!("update check failed: {reason}");
+            }
+            let ptr = Box::into_raw(Box::new(status));
+            unsafe {
+                if let Err(err) = PostMessageW(
+                    Some(hwnd),
+                    WM_UPDATE_CHECKED,
+                    WPARAM(0),
+                    LPARAM(ptr as isize),
+                ) {
+                    drop(Box::from_raw(ptr));
+                    log::warn!(
+                        "update result could not be delivered: {}",
+                        crate::platform::window::describe_os_error(&err)
+                    );
+                }
+            }
+        });
+    }
+
+    fn finish_update_check(&mut self, status: UpdateStatus) {
+        self.checking = false;
+        ctl::set_text(ctl::control(self.hwnd, IDC_UPDATE), "检查更新");
+        match status {
+            UpdateStatus::Newer { version, url } => match open_url(&url) {
+                Ok(()) => self.set_hint(&format!("发现新版本 v{version}，已打开下载页")),
+                Err(err) => {
+                    log::warn!("open release page failed: {err:#}");
+                    self.set_hint(&format!("发现新版本 v{version}，请手动打开下载页"));
+                }
+            },
+            UpdateStatus::UpToDate => {
+                self.set_hint(&format!("已是最新版本（v{}）", env!("CARGO_PKG_VERSION")))
+            }
+            UpdateStatus::Failed(_) => self.set_hint("检查更新失败，请稍后重试"),
+        }
+    }
+
     fn wnd_proc(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         match msg {
             WM_COMMAND => {
                 let id = wparam.0 & 0xFFFF;
                 let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
                 self.on_command(id, code);
+                LRESULT(0)
+            }
+            WM_UPDATE_CHECKED => {
+                let status = unsafe { Box::from_raw(lparam.0 as *mut UpdateStatus) };
+                self.finish_update_check(*status);
                 LRESULT(0)
             }
             WM_CLOSE => {
@@ -526,7 +589,7 @@ mod tests {
     fn status_line_marks_portable_and_available_hotkeys() {
         assert_eq!(
             sample(true, [true, true]).status_line(),
-            "状态：便携 data · 热键 F8 / F9 正常 · 管理员权限"
+            "状态：便携模式（程序目录）；热键 F8 / F9 正常；管理员权限"
         );
     }
 
@@ -534,7 +597,7 @@ mod tests {
     fn status_line_reports_unavailable_hotkeys_and_appdata_mode() {
         assert_eq!(
             sample(false, [false, true]).status_line(),
-            "状态：AppData · 热键 F8 被占用，F9 正常 · 管理员权限"
+            "状态：用户目录模式（AppData）；热键 F8 被占用，F9 正常；管理员权限"
         );
     }
 
@@ -544,7 +607,7 @@ mod tests {
         assert!(text.contains(env!("CARGO_PKG_VERSION")));
         assert!(text.contains(r"E:\data\config.json"));
         assert!(text.contains(r"E:\data\logs\qspeed-keyvision.log"));
-        assert!(text.contains("Ctrl+Alt+F8 正常 / Ctrl+Alt+F9 被占用"));
+        assert!(text.contains("Ctrl+Alt+F8 正常，Ctrl+Alt+F9 被占用"));
         assert!(text.contains("管理员"));
     }
 }

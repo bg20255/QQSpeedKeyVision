@@ -197,7 +197,7 @@ pub fn copy_to_clipboard(text: &str) -> Result<()> {
 }
 
 pub fn fatal_dialog(title: &str, message: &str) {
-    let title_w = wide(&format!("QSpeedKeyVision · {title}"));
+    let title_w = wide(&format!("QSpeedKeyVision - {title}"));
     let message_w = wide(message);
     unsafe {
         MessageBoxW(
@@ -210,7 +210,7 @@ pub fn fatal_dialog(title: &str, message: &str) {
 }
 
 pub fn warn_dialog(title: &str, message: &str) {
-    let title_w = wide(&format!("QSpeedKeyVision · {title}"));
+    let title_w = wide(&format!("QSpeedKeyVision - {title}"));
     let message_w = wide(message);
     unsafe {
         MessageBoxW(
@@ -223,7 +223,7 @@ pub fn warn_dialog(title: &str, message: &str) {
 }
 
 pub fn info_dialog(title: &str, message: &str) {
-    let title_w = wide(&format!("QSpeedKeyVision · {title}"));
+    let title_w = wide(&format!("QSpeedKeyVision - {title}"));
     let message_w = wide(message);
     unsafe {
         MessageBoxW(

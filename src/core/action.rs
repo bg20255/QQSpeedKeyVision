@@ -203,14 +203,14 @@ impl BindSlot {
     }
 }
 
-/// Human label for a slot, e.g. `向前加速 · 第一按键`.
+/// Human label for a slot, e.g. `向前加速（第一按键）`.
 pub fn slot_label(slot: BindSlot) -> String {
     for row in &BIND_ROWS {
         if row.primary == slot {
-            return format!("{} · 第一按键", row.title);
+            return format!("{}（第一按键）", row.title);
         }
         if row.secondary == Some(slot) {
-            return format!("{} · 第二按键", row.title);
+            return format!("{}（第二按键）", row.title);
         }
     }
     "按键".to_owned()

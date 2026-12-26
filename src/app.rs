@@ -111,7 +111,7 @@ impl QSpeedApp {
         let tray = match TrayIcon::install(
             msg_hwnd,
             &assets_dir.join("branding").join("icon.ico"),
-            "QSpeedKeyVision · QQ飞车键位显示",
+            "QSpeedKeyVision - QQ飞车键位显示",
         ) {
             Ok(tray) => Some(tray),
             Err(err) => {
