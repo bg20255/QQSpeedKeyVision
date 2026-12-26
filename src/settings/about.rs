@@ -3,13 +3,17 @@
 //! diagnostics block for issue reports.
 
 use super::controls as ctl;
-use crate::platform::update::{UpdateStatus, check_for_update};
+use crate::core::messages::MSG_EXIT_FOR_UPDATE;
+use crate::platform::update::{UpdateInfo, UpdateStatus, check_for_update};
+use crate::platform::updater::{self, PreparedUpdate, UpdateProgress};
 use crate::platform::window::{self, copy_to_clipboard, open_url, reveal_in_explorer};
 use anyhow::{Context, Result};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::Once;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_WINDOW, CreateFontW, DEFAULT_CHARSET,
@@ -21,9 +25,9 @@ use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClientRect, GetSystemMetrics,
     GetWindowLongPtrW, HICON, IDC_ARROW, IMAGE_ICON, LR_DEFAULTCOLOR, LoadCursorW, LoadIconW,
-    LoadImageW, PostMessageW, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOWNORMAL,
-    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, WM_APP, WM_CLOSE, WM_COMMAND,
-    WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_NCDESTROY, WM_PAINT, WNDCLASSEXW, WS_CAPTION,
+    LoadImageW, PostMessageW, PostQuitMessage, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE,
+    SW_SHOWNORMAL, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, WM_APP, WM_CLOSE,
+    WM_COMMAND, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_NCDESTROY, WM_PAINT, WNDCLASSEXW, WS_CAPTION,
     WS_OVERLAPPED, WS_SYSMENU,
 };
 use windows::core::PCWSTR;
@@ -31,14 +35,14 @@ use windows::core::PCWSTR;
 const CLASS_NAME: &str = "QSpeedKeyVisionAboutWindow";
 const TITLE: &str = "关于 QSpeedKeyVision";
 const CLIENT_W: i32 = 560;
-const CLIENT_H: i32 = 296;
+const CLIENT_H: i32 = 328;
 
 const REPO_URL: &str = "https://github.com/bg20255/QQSpeedKeyVision";
 const ISSUES_URL: &str = "https://github.com/bg20255/QQSpeedKeyVision/issues";
 
-/// Posted to the About window when the background release check finishes;
-/// lParam carries a `Box<UpdateStatus>`.
-const WM_UPDATE_CHECKED: u32 = WM_APP + 0x40;
+/// Posted to the About window by the update worker; wParam carries the job
+/// generation and lParam a `Box<UpdateEvent>`.
+const WM_UPDATE_EVENT: u32 = WM_APP + 0x41;
 
 const IDC_ICON: usize = 500;
 const IDC_TITLE: usize = 501;
@@ -57,6 +61,7 @@ const IDC_STATUS: usize = 530;
 const IDC_DIAG_COPY: usize = 531;
 const IDC_HINT: usize = 532;
 const IDC_CLOSE: usize = 533;
+const IDC_PROGRESS: usize = 534;
 
 const BN_CLICKED: u32 = 0;
 
@@ -134,18 +139,36 @@ impl AboutInfo {
     }
 }
 
+/// Messages sent from the update worker thread back to the About window.
+enum UpdateEvent {
+    /// The check resolved a release newer than the running build.
+    NewVersion(UpdateInfo),
+    /// Download / verify / extract progress.
+    Progress(UpdateProgress),
+    /// The archive is verified and staged; the UI thread applies it.
+    Ready(PreparedUpdate),
+    /// The running build is already the latest release.
+    UpToDate,
+    /// Check or preparation failed (the reason is written to the log).
+    Failed,
+}
+
 pub struct AboutWindow {
     hwnd: HWND,
+    app_hwnd: HWND,
     font: HFONT,
     title_font: HFONT,
     info: Option<AboutInfo>,
-    checking: bool,
+    updating: bool,
+    generation: u64,
+    cancel: Option<Arc<AtomicBool>>,
+    update_version: Option<String>,
 }
 
 static REGISTER_CLASS: Once = Once::new();
 
 impl AboutWindow {
-    pub fn create() -> Result<Rc<RefCell<Self>>> {
+    pub fn create(app_hwnd: HWND) -> Result<Rc<RefCell<Self>>> {
         register_class()?;
         let dpi = unsafe { GetDpiForSystem() }.max(96);
         let scale = dpi as f32 / 96.0;
@@ -193,10 +216,14 @@ impl AboutWindow {
         let title_font = create_title_font();
         let window = Rc::new(RefCell::new(Self {
             hwnd,
+            app_hwnd,
             font,
             title_font,
             info: None,
-            checking: false,
+            updating: false,
+            generation: 0,
+            cancel: None,
+            update_version: None,
         }));
         let ptr = Rc::as_ptr(&window) as isize;
         unsafe {
@@ -223,6 +250,7 @@ impl AboutWindow {
     }
 
     fn hide(&mut self) {
+        self.cancel_update();
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
@@ -280,9 +308,11 @@ impl AboutWindow {
 
         ctl::label(h, "", IDC_STATUS, 28, 200, 504, 18, f);
 
-        ctl::button(h, "复制诊断信息", IDC_DIAG_COPY, 20, 252, 124, 28, f);
-        ctl::label(h, "", IDC_HINT, 156, 257, 280, 18, f);
-        ctl::button(h, "关闭", IDC_CLOSE, 452, 252, 88, 28, f);
+        ctl::label(h, "", IDC_HINT, 20, 246, 520, 18, f);
+        let progress = ctl::progress_bar(h, IDC_PROGRESS, 20, 268, 520, 10);
+        ctl::show(progress, false);
+        ctl::button(h, "复制诊断信息", IDC_DIAG_COPY, 20, 288, 124, 28, f);
+        ctl::button(h, "关闭", IDC_CLOSE, 452, 288, 88, 28, f);
     }
 
     fn refresh(&self, info: &AboutInfo) {
@@ -368,56 +398,158 @@ impl AboutWindow {
         }
     }
 
-    /// Start a background release check. The outcome comes back as
-    /// `WM_UPDATE_CHECKED` so the UI thread never blocks on the network.
+    /// Start the automatic update pipeline on a worker thread: check the
+    /// latest release, then download, verify, extract and stage it. Progress
+    /// and results arrive asynchronously through `WM_UPDATE_EVENT`.
     fn start_update_check(&mut self) {
-        if self.checking {
+        if self.updating {
             return;
         }
-        self.checking = true;
+        self.updating = true;
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel = Some(Arc::clone(&cancel));
+        self.update_version = None;
         ctl::set_text(ctl::control(self.hwnd, IDC_UPDATE), "正在检查…");
+        ctl::show(ctl::control(self.hwnd, IDC_PROGRESS), false);
         self.set_hint("正在检查更新…");
         let hwnd = self.hwnd.0 as isize;
-        std::thread::spawn(move || {
-            let hwnd = HWND(hwnd as *mut core::ffi::c_void);
-            let status = check_for_update(env!("CARGO_PKG_VERSION"));
-            if let UpdateStatus::Failed(reason) = &status {
-                log::warn!("update check failed: {reason}");
-            }
-            let ptr = Box::into_raw(Box::new(status));
-            unsafe {
-                if let Err(err) = PostMessageW(
-                    Some(hwnd),
-                    WM_UPDATE_CHECKED,
-                    WPARAM(0),
-                    LPARAM(ptr as isize),
-                ) {
-                    drop(Box::from_raw(ptr));
-                    log::warn!(
-                        "update result could not be delivered: {}",
-                        crate::platform::window::describe_os_error(&err)
-                    );
+        std::thread::spawn(move || match check_for_update(env!("CARGO_PKG_VERSION")) {
+            UpdateStatus::Newer(info) => {
+                post_event(hwnd, generation, UpdateEvent::NewVersion(info.clone()));
+                let report = |progress: UpdateProgress| {
+                    post_event(hwnd, generation, UpdateEvent::Progress(progress));
+                };
+                match updater::prepare_update(&info, &cancel, &report) {
+                    Ok(ready) if !cancel.load(Ordering::Relaxed) => {
+                        post_event(hwnd, generation, UpdateEvent::Ready(ready));
+                    }
+                    Ok(_) => {}
+                    Err(err) if cancel.load(Ordering::Relaxed) => {
+                        log::info!("update cancelled: {err:#}");
+                    }
+                    Err(err) => {
+                        log::warn!("update preparation failed: {err:#}");
+                        post_event(hwnd, generation, UpdateEvent::Failed);
+                    }
                 }
+            }
+            UpdateStatus::UpToDate => post_event(hwnd, generation, UpdateEvent::UpToDate),
+            UpdateStatus::Failed(reason) => {
+                log::warn!("update check failed: {reason}");
+                post_event(hwnd, generation, UpdateEvent::Failed);
             }
         });
     }
 
-    fn finish_update_check(&mut self, status: UpdateStatus) {
-        self.checking = false;
-        ctl::set_text(ctl::control(self.hwnd, IDC_UPDATE), "检查更新");
-        match status {
-            UpdateStatus::Newer { version, url } => match open_url(&url) {
-                Ok(()) => self.set_hint(&format!("发现新版本 v{version}，已打开下载页")),
-                Err(err) => {
-                    log::warn!("open release page failed: {err:#}");
-                    self.set_hint(&format!("发现新版本 v{version}，请手动打开下载页"));
-                }
-            },
-            UpdateStatus::UpToDate => {
-                self.set_hint(&format!("已是最新版本（v{}）", env!("CARGO_PKG_VERSION")))
+    fn on_update_event(&mut self, event: UpdateEvent) {
+        match event {
+            UpdateEvent::NewVersion(info) => {
+                self.update_version = Some(info.version.clone());
+                ctl::set_text(ctl::control(self.hwnd, IDC_UPDATE), "正在更新…");
+                ctl::show(ctl::control(self.hwnd, IDC_PROGRESS), true);
+                ctl::set_progress(ctl::control(self.hwnd, IDC_PROGRESS), 0);
+                self.set_hint(&format!("发现新版本 v{}，正在下载…", info.version));
             }
-            UpdateStatus::Failed(_) => self.set_hint("检查更新失败，请稍后重试"),
+            UpdateEvent::Progress(progress) => self.on_update_progress(progress),
+            UpdateEvent::Ready(prepared) => self.apply_prepared(prepared),
+            UpdateEvent::UpToDate => {
+                self.finish_update(format!("已是最新版本（v{}）", env!("CARGO_PKG_VERSION")));
+            }
+            UpdateEvent::Failed => {
+                let message = if self.update_version.is_some() {
+                    "更新失败，请稍后重试"
+                } else {
+                    "检查更新失败，请稍后重试"
+                };
+                self.finish_update(message.to_owned());
+            }
         }
+    }
+
+    fn on_update_progress(&mut self, progress: UpdateProgress) {
+        let Some(version) = self.update_version.clone() else {
+            return;
+        };
+        let bar = ctl::control(self.hwnd, IDC_PROGRESS);
+        match progress {
+            UpdateProgress::Downloading { received, total } => {
+                if let Some(total) = total
+                    && total > 0
+                {
+                    let permille =
+                        ((u128::from(received.min(total)) * 1000) / u128::from(total)) as u16;
+                    ctl::set_progress(bar, permille);
+                    self.set_hint(&format!("正在下载 v{version}… {}%", permille / 10));
+                } else {
+                    ctl::set_progress(bar, 0);
+                    self.set_hint(&format!("正在下载 v{version}… {}", format_bytes(received)));
+                }
+            }
+            UpdateProgress::Verifying => {
+                ctl::set_progress(bar, 1000);
+                self.set_hint(&format!("正在校验 v{version} 更新包…"));
+            }
+            UpdateProgress::Extracting => {
+                ctl::set_progress(bar, 1000);
+                self.set_hint(&format!("正在解压 v{version} 更新包…"));
+            }
+        }
+    }
+
+    /// Start the helper process that replaces the installed files after this
+    /// process exits, then ask the application to shut down cleanly.
+    fn apply_prepared(&mut self, prepared: PreparedUpdate) {
+        ctl::set_progress(ctl::control(self.hwnd, IDC_PROGRESS), 1000);
+        self.set_hint(&format!("正在安装 v{} 并重启…", prepared.version));
+        match updater::spawn_apply_helper(&prepared) {
+            Ok(()) => {
+                self.updating = false;
+                self.cancel = None;
+                let posted = unsafe {
+                    PostMessageW(
+                        Some(self.app_hwnd),
+                        MSG_EXIT_FOR_UPDATE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    )
+                };
+                if posted.is_err() {
+                    unsafe {
+                        PostQuitMessage(0);
+                    }
+                }
+            }
+            Err(err) => {
+                log::warn!("starting update helper failed: {err:#}");
+                self.finish_update("更新失败，请稍后重试".to_owned());
+            }
+        }
+    }
+
+    fn finish_update(&mut self, message: String) {
+        self.updating = false;
+        self.cancel = None;
+        self.update_version = None;
+        ctl::set_text(ctl::control(self.hwnd, IDC_UPDATE), "检查更新");
+        ctl::show(ctl::control(self.hwnd, IDC_PROGRESS), false);
+        self.set_hint(&message);
+    }
+
+    fn cancel_update(&mut self) {
+        if !self.updating {
+            return;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        if let Some(cancel) = self.cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.updating = false;
+        self.update_version = None;
+        ctl::set_text(ctl::control(self.hwnd, IDC_UPDATE), "检查更新");
+        ctl::show(ctl::control(self.hwnd, IDC_PROGRESS), false);
+        self.set_hint("已取消更新");
     }
 
     fn wnd_proc(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -428,9 +560,11 @@ impl AboutWindow {
                 self.on_command(id, code);
                 LRESULT(0)
             }
-            WM_UPDATE_CHECKED => {
-                let status = unsafe { Box::from_raw(lparam.0 as *mut UpdateStatus) };
-                self.finish_update_check(*status);
+            WM_UPDATE_EVENT => {
+                let event = unsafe { Box::from_raw(lparam.0 as *mut UpdateEvent) };
+                if wparam.0 as u64 == self.generation {
+                    self.on_update_event(*event);
+                }
                 LRESULT(0)
             }
             WM_CLOSE => {
@@ -461,6 +595,9 @@ impl AboutWindow {
 
 impl Drop for AboutWindow {
     fn drop(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
         if !self.hwnd.0.is_null() {
             unsafe {
                 SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
@@ -477,6 +614,33 @@ impl Drop for AboutWindow {
         }
         self.font = HFONT::default();
         self.title_font = HFONT::default();
+    }
+}
+
+fn post_event(hwnd: isize, generation: u64, event: UpdateEvent) {
+    let target = HWND(hwnd as *mut core::ffi::c_void);
+    let ptr = Box::into_raw(Box::new(event));
+    unsafe {
+        if let Err(err) = PostMessageW(
+            Some(target),
+            WM_UPDATE_EVENT,
+            WPARAM(generation as usize),
+            LPARAM(ptr as isize),
+        ) {
+            drop(Box::from_raw(ptr));
+            log::warn!(
+                "update event not delivered: {}",
+                crate::platform::window::describe_os_error(&err)
+            );
+        }
+    }
+}
+
+fn format_bytes(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{} KB", bytes / 1024)
     }
 }
 

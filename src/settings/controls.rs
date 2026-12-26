@@ -8,8 +8,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::HFONT;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, GetDlgItem, GetWindowTextLengthW, HICON, HMENU, STM_SETICON, SendMessageW,
-    SetWindowTextW, WINDOW_EX_STYLE, WINDOW_STYLE,
+    CreateWindowExW, GetDlgItem, GetWindowTextLengthW, HICON, HMENU, STM_SETICON, SW_HIDE, SW_SHOW,
+    SendMessageW, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
 };
 use windows::core::PCWSTR;
 
@@ -43,6 +43,9 @@ pub const TBM_SETPOS: u32 = 0x0405;
 pub const TBM_GETPOS: u32 = 0x0400;
 pub const TBM_SETPAGESIZE: u32 = 0x0415;
 pub const TBM_SETTICFREQ: u32 = 0x0414;
+
+pub const PBM_SETPOS: u32 = 0x0402;
+pub const PBM_SETRANGE32: u32 = 0x0406;
 
 pub const WM_SETFONT: u32 = 0x0030;
 
@@ -324,6 +327,41 @@ pub fn scroll_to_end(hwnd: HWND) {
         }
         send(hwnd, EM_SETSEL, len, len as isize);
         send(hwnd, EM_SCROLLCARET, 0, 0);
+    }
+}
+
+/// Native progress bar (Common Controls v6) with a 0..=1000 range. The bar
+/// starts hidden so callers only reveal it while an update is in progress.
+pub fn progress_bar(parent: HWND, id: usize, x: i32, y: i32, w: i32, h: i32) -> HWND {
+    let hwnd = child(
+        parent,
+        "msctls_progress32",
+        "",
+        0,
+        id,
+        x,
+        y,
+        w,
+        h,
+        HFONT::default(),
+    );
+    if !hwnd.0.is_null() {
+        send(hwnd, PBM_SETRANGE32, 0, 1000);
+    }
+    hwnd
+}
+
+pub fn set_progress(hwnd: HWND, permille: u16) {
+    if !hwnd.0.is_null() {
+        send(hwnd, PBM_SETPOS, permille.min(1000) as usize, 0);
+    }
+}
+
+pub fn show(hwnd: HWND, visible: bool) {
+    if !hwnd.0.is_null() {
+        unsafe {
+            let _ = ShowWindow(hwnd, if visible { SW_SHOW } else { SW_HIDE });
+        }
     }
 }
 

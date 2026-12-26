@@ -42,6 +42,10 @@ impl Drop for SingleInstance {
 }
 
 fn main() {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if let Some(request) = q_speed_key_vision::platform::updater::parse_apply_request(&args) {
+        std::process::exit(q_speed_key_vision::platform::updater::run_apply(&request));
+    }
     let exe_dir = std::env::current_exe()
         .ok()
         .as_deref()

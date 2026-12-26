@@ -24,3 +24,6 @@ pub const MSG_OPEN_SETTINGS: u32 = WM_APP + 9;
 pub const MSG_MENU_OPEN: u32 = WM_APP + 10;
 /// Open the About & updates window (from menu or the settings About button).
 pub const MSG_OPEN_ABOUT: u32 = WM_APP + 11;
+/// An update helper is waiting to replace files; persist and exit the app so
+/// it can swap the executable and relaunch.
+pub const MSG_EXIT_FOR_UPDATE: u32 = WM_APP + 12;

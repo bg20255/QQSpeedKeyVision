@@ -6,8 +6,8 @@ use crate::core::config::{
     ConfigStore, InteractionMode, LaunchOptions, SCALE_MAX, SCALE_MIN, StorageLayout,
 };
 use crate::core::messages::{
-    MSG_APPLY_CONFIG, MSG_CAPTURED, MSG_CONTEXT_MENU, MSG_KEY_DOWN, MSG_KEY_UP, MSG_MENU_OPEN,
-    MSG_OPEN_ABOUT, MSG_OPEN_SETTINGS, MSG_OVERLAY_MOVED, MSG_TRAY,
+    MSG_APPLY_CONFIG, MSG_CAPTURED, MSG_CONTEXT_MENU, MSG_EXIT_FOR_UPDATE, MSG_KEY_DOWN,
+    MSG_KEY_UP, MSG_MENU_OPEN, MSG_OPEN_ABOUT, MSG_OPEN_SETTINGS, MSG_OVERLAY_MOVED, MSG_TRAY,
 };
 use crate::core::session::Session;
 use crate::platform::keyboard_hook::KeyboardHook;
@@ -107,7 +107,7 @@ impl QSpeedApp {
         );
         let overlay = Overlay::create(atlas, msg_hwnd, &config.window)?;
         let settings = SettingsWindow::create(msg_hwnd, Rc::clone(&session))?;
-        let about = AboutWindow::create()?;
+        let about = AboutWindow::create(msg_hwnd)?;
         let tray = match TrayIcon::install(
             msg_hwnd,
             &assets_dir.join("branding").join("icon.ico"),
@@ -286,6 +286,13 @@ impl QSpeedApp {
             }
             MSG_OPEN_ABOUT => {
                 self.open_about();
+                LRESULT(0)
+            }
+            MSG_EXIT_FOR_UPDATE => {
+                self.persist();
+                unsafe {
+                    PostQuitMessage(0);
+                }
                 LRESULT(0)
             }
             WM_HOTKEY => {

@@ -1,6 +1,6 @@
 [package]
 name = "q-speed-key-vision"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2024"
 rust-version = "1.95"
 description = "Native transparent key display for QQ Speed (QQ飞车)"
@@ -29,6 +29,7 @@ serde_json = "1.0"
 windows = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_Graphics_Gdi",
     "Win32_Networking_WinHttp",
     "Win32_System_DataExchange",
