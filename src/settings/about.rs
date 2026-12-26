@@ -33,8 +33,8 @@ const TITLE: &str = "关于 QSpeedKeyVision";
 const CLIENT_W: i32 = 560;
 const CLIENT_H: i32 = 296;
 
-const REPO_URL: &str = "https://github.com/bg20255/QSpeedKeyVision";
-const ISSUES_URL: &str = "https://github.com/bg20255/QSpeedKeyVision/issues";
+const REPO_URL: &str = "https://github.com/bg20255/QQSpeedKeyVision";
+const ISSUES_URL: &str = "https://github.com/bg20255/QQSpeedKeyVision/issues";
 
 /// Posted to the About window when the background release check finishes;
 /// lParam carries a `Box<UpdateStatus>`.
