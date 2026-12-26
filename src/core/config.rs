@@ -59,6 +59,8 @@ pub struct Config {
     /// Canonical virtual-key code for each first/second-column binding slot.
     pub bindings: BTreeMap<BindSlot, u32>,
     pub window: WindowConfig,
+    /// Check for and install updates automatically at startup.
+    pub auto_check_update: bool,
 }
 
 impl Default for Config {
@@ -67,6 +69,7 @@ impl Default for Config {
             schema: SCHEMA_VERSION,
             bindings: KeyMap::default().to_bindings(),
             window: WindowConfig::default(),
+            auto_check_update: true,
         }
     }
 }
@@ -418,7 +421,15 @@ mod tests {
         assert_eq!(cfg.window.scale, 0.65);
         assert_eq!(cfg.window.mode, InteractionMode::Edit);
         assert!(cfg.window.always_on_top);
+        assert!(cfg.auto_check_update);
         assert_eq!(cfg.bindings.len(), BindSlot::ALL.len());
+    }
+
+    #[test]
+    fn config_without_auto_update_field_defaults_to_enabled() {
+        let raw = r#"{"schema":5,"bindings":{},"window":{"scale":0.65}}"#;
+        let cfg: Config = serde_json::from_str(raw).expect("parse legacy config");
+        assert!(cfg.auto_check_update);
     }
 
     #[test]

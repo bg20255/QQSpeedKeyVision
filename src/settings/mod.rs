@@ -61,6 +61,7 @@ const IDC_ABOUT: usize = 403;
 const IDC_CLOSE: usize = 404;
 const IDC_FOOTNOTE: usize = 405;
 const IDC_ADMIN_NOTICE: usize = 406;
+const IDC_AUTO_UPDATE_CHECK: usize = 407;
 
 const BN_CLICKED: u32 = 0;
 
@@ -280,6 +281,16 @@ impl SettingsWindow {
         ctl::button(h, "打开配置目录", IDC_OPEN_CONFIG, 28, 468, 112, 26, f);
         ctl::button(h, "恢复全部默认", IDC_RESET_ALL, 152, 468, 112, 26, f);
         ctl::button(h, "关于", IDC_ABOUT, 276, 468, 64, 26, f);
+        ctl::checkbox(
+            h,
+            "自动检查更新",
+            IDC_AUTO_UPDATE_CHECK,
+            360,
+            470,
+            130,
+            22,
+            f,
+        );
         ctl::label(
             h,
             "提示：本程序默认以管理员身份启动，无需手动设置。\n若游戏内仍不显示按键，通常与游戏权限或全屏模式有关，可改用无边框 / 窗口模式。",
@@ -347,6 +358,10 @@ impl SettingsWindow {
         ctl::set_check(
             ctl::control(self.hwnd, IDC_LOCKED),
             config.window.mode == InteractionMode::Locked,
+        );
+        ctl::set_check(
+            ctl::control(self.hwnd, IDC_AUTO_UPDATE_CHECK),
+            config.auto_check_update,
         );
     }
 
@@ -467,6 +482,11 @@ impl SettingsWindow {
                 } else {
                     InteractionMode::Edit
                 };
+                self.notify_apply();
+            }
+            IDC_AUTO_UPDATE_CHECK => {
+                let checked = ctl::get_check(ctl::control(self.hwnd, IDC_AUTO_UPDATE_CHECK));
+                self.session.borrow_mut().config.auto_check_update = checked;
                 self.notify_apply();
             }
             IDC_OPEN_CONFIG => {

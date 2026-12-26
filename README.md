@@ -1,7 +1,7 @@
 # QSpeedKeyVision
 
 面向《QQ飞车》端游的 Windows 透明键位实时显示工具（适合直播 / 录屏）。  
-使用 Rust + 原生 Win32/GDI 编写，单 exe 约 591 KB（604,672 字节）。
+使用 Rust + 原生 Win32/GDI 编写，单 exe 约 595 KB（608,768 字节）。
 
 Windows 10/11 x64，当前版本 v1.0.3，MIT 许可。
 

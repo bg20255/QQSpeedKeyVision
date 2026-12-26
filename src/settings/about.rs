@@ -39,6 +39,7 @@ const CLIENT_H: i32 = 334;
 
 const REPO_URL: &str = "https://github.com/bg20255/QQSpeedKeyVision";
 const ISSUES_URL: &str = "https://github.com/bg20255/QQSpeedKeyVision/issues";
+const RELEASES_URL: &str = "https://github.com/bg20255/QQSpeedKeyVision/releases/latest";
 
 /// Posted to the About window by the update worker; wParam carries the job
 /// generation and lParam a `Box<UpdateEvent>`.
@@ -53,6 +54,7 @@ const IDC_UPDATE: usize = 511;
 const IDC_FEEDBACK: usize = 512;
 const IDC_GROUP: usize = 513;
 const IDC_OPEN_APP: usize = 515;
+const IDC_RELEASE_PAGE: usize = 516;
 const IDC_CONFIG_PATH: usize = 520;
 const IDC_CONFIG_COPY: usize = 521;
 const IDC_CONFIG_OPEN: usize = 522;
@@ -325,6 +327,7 @@ impl AboutWindow {
         let progress = ctl::progress_bar(h, IDC_PROGRESS, 20, 274, 520, 10);
         ctl::show(progress, false);
         ctl::button(h, "复制诊断信息", IDC_DIAG_COPY, 20, 294, 124, 28, f);
+        ctl::button(h, "原版发布页", IDC_RELEASE_PAGE, 156, 294, 112, 28, f);
         ctl::button(h, "关闭", IDC_CLOSE, 452, 294, 88, 28, f);
     }
 
@@ -405,6 +408,7 @@ impl AboutWindow {
             IDC_UPDATE => self.start_update_check(),
             IDC_FEEDBACK => self.open_link(ISSUES_URL),
             IDC_OPEN_APP => self.open_program_location(),
+            IDC_RELEASE_PAGE => self.open_link(RELEASES_URL),
             IDC_CONFIG_COPY => {
                 if let Some(path) = self.path_of(true) {
                     self.copy_value(path.display().to_string(), "已复制配置路径");
@@ -425,6 +429,17 @@ impl AboutWindow {
             IDC_CLOSE => self.hide(),
             _ => {}
         }
+    }
+
+    /// Startup auto check: runs the same pipeline as the button without
+    /// requiring the window to be visible. A newer release is downloaded,
+    /// staged and applied automatically, then the app restarts.
+    pub fn start_auto_check(&mut self) {
+        if self.updating {
+            return;
+        }
+        log::info!("automatic update check started");
+        self.start_update_check();
     }
 
     /// Start the automatic update pipeline on a worker thread: check the

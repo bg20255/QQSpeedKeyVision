@@ -43,6 +43,20 @@ const HELPER_NAME: &str = "QSpeedKeyVision-updater.exe";
 const APP_EXE: &str = "QSpeedKeyVision.exe";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// GitHub download mirrors tried before the original URL, in order. Each
+/// entry is a prefix that is prepended to the original GitHub URL.
+const MIRROR_PREFIXES: &[&str] = &[
+    "https://ghm.078465.xyz/",
+    "https://ghproxy.monkeyray.net/",
+    "https://fastgit.cc/",
+    "https://ghproxy.imciel.com/",
+    "https://github.ednovas.xyz/",
+    "https://shturl.cc/hL62A/",
+    "https://shturl.cc/Ey/",
+    "https://shturl.cc/9/",
+    "https://shturl.cc/wtkRBr9T3/",
+];
+
 /// A verified, extracted update waiting to be installed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedUpdate {
@@ -88,16 +102,20 @@ pub fn parse_apply_request(args: &[OsString]) -> Option<ApplyRequest> {
 
 /// Download, verify and extract the release archive into the staging area.
 ///
-/// `report` is invoked from the calling thread on notable progress and at a
-/// throttled rate during the download. Returning an error (including a
-/// cancelled update) removes the staging directory again.
+/// Remote archives are attempted through each mirror prefix first and the
+/// original GitHub URL last; a failed download, size mismatch, digest mismatch
+/// or invalid package moves on to the next source. `report` is invoked from
+/// the calling thread on notable progress and at a throttled rate during the
+/// download. Returning an error (including a cancelled update) removes the
+/// staging directory again.
 pub fn prepare_update(
     info: &UpdateInfo,
     cancel: &AtomicBool,
     report: &dyn Fn(UpdateProgress),
 ) -> Result<PreparedUpdate> {
     ensure_not_cancelled(cancel)?;
-    if info.local_archive.is_none() && info.asset_url.is_none() {
+    let sources = archive_sources(info);
+    if sources.is_empty() {
         bail!("release has no downloadable zip archive");
     }
     let root = update_root();
@@ -108,38 +126,94 @@ pub fn prepare_update(
     let base = root.join(format!("v{}", info.version));
     let staged = base.join("staged");
     let archive = base.join(format!("QSpeedKeyVision-v{}-win64.zip", info.version));
-    let result = (|| -> Result<()> {
-        fs::create_dir_all(&staged).with_context(|| format!("create {}", staged.display()))?;
-        if let Some(local) = info.local_archive.as_deref() {
-            copy_local_archive(local, &archive, info.asset_size, cancel, report)?;
-        } else if let Some(url) = info.asset_url.as_deref() {
-            download_archive(url, &archive, info.asset_size, cancel, report)?;
-        }
+    let mut last_error: Option<anyhow::Error> = None;
+
+    for source in &sources {
         ensure_not_cancelled(cancel)?;
-        report(UpdateProgress::Verifying);
-        if let Some(expected) = info.asset_sha256.as_deref() {
-            let actual = sha256_file(&archive)?;
-            if !actual.eq_ignore_ascii_case(expected) {
-                bail!("SHA-256 mismatch (expected {expected}, got {actual})");
+        let _ = fs::remove_file(&archive);
+        let _ = fs::remove_dir_all(&staged);
+        let attempt = (|| -> Result<()> {
+            fs::create_dir_all(&staged).with_context(|| format!("create {}", staged.display()))?;
+            log::info!("update archive source: {}", source.label());
+            match source {
+                ArchiveSource::Local(path) => {
+                    copy_local_archive(path, &archive, info.asset_size, cancel, report)?
+                }
+                ArchiveSource::Remote(url) => {
+                    download_archive(url, &archive, info.asset_size, cancel, report)?
+                }
+            }
+            ensure_not_cancelled(cancel)?;
+            report(UpdateProgress::Verifying);
+            if let Some(expected) = info.asset_sha256.as_deref() {
+                let actual = sha256_file(&archive)?;
+                if !actual.eq_ignore_ascii_case(expected) {
+                    bail!("SHA-256 mismatch (expected {expected}, got {actual})");
+                }
+            }
+            ensure_not_cancelled(cancel)?;
+            report(UpdateProgress::Extracting);
+            extract_archive(&archive, &staged)?;
+            ensure_not_cancelled(cancel)?;
+            validate_package(&staged)?;
+            Ok(())
+        })();
+        match attempt {
+            Ok(()) => {
+                return Ok(PreparedUpdate {
+                    version: info.version.clone(),
+                    staged_dir: staged,
+                });
+            }
+            Err(err) => {
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = fs::remove_dir_all(&base);
+                    return Err(err);
+                }
+                log::warn!("update source {} failed: {err:#}", source.label());
+                last_error = Some(err);
             }
         }
-        ensure_not_cancelled(cancel)?;
-        report(UpdateProgress::Extracting);
-        extract_archive(&archive, &staged)?;
-        ensure_not_cancelled(cancel)?;
-        validate_package(&staged)?;
-        Ok(())
-    })();
-    match result {
-        Ok(()) => Ok(PreparedUpdate {
-            version: info.version.clone(),
-            staged_dir: staged,
-        }),
-        Err(err) => {
-            let _ = fs::remove_dir_all(&base);
-            Err(err)
+    }
+    let _ = fs::remove_dir_all(&base);
+    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("no update archive source succeeded")))
+}
+
+enum ArchiveSource {
+    Local(PathBuf),
+    Remote(String),
+}
+
+impl ArchiveSource {
+    fn label(&self) -> String {
+        match self {
+            Self::Local(path) => format!("local:{}", path.display()),
+            Self::Remote(url) => match url
+                .split_once("://")
+                .and_then(|(_, rest)| rest.split_once('/'))
+            {
+                Some((host, _)) => host.to_owned(),
+                None => url.clone(),
+            },
         }
     }
+}
+
+fn archive_sources(info: &UpdateInfo) -> Vec<ArchiveSource> {
+    if let Some(local) = info.local_archive.as_deref() {
+        return vec![ArchiveSource::Local(local.to_path_buf())];
+    }
+    let Some(original) = info.asset_url.as_deref() else {
+        return Vec::new();
+    };
+    let mut sources = Vec::new();
+    if original.starts_with("https://") || original.starts_with("http://") {
+        for prefix in MIRROR_PREFIXES {
+            sources.push(ArchiveSource::Remote(format!("{prefix}{original}")));
+        }
+    }
+    sources.push(ArchiveSource::Remote(original.to_owned()));
+    sources
 }
 
 /// Copy the running executable to `%TEMP%` and start it as the update helper.
@@ -665,6 +739,50 @@ mod tests {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         std::env::temp_dir().join(format!("qskv-test-{name}-{}-{nanos}", std::process::id()))
+    }
+
+    #[test]
+    fn remote_archive_tries_mirrors_before_the_original_url() {
+        let original = "https://github.com/bg20255/QQSpeedKeyVision/releases/download/v1.0.3/QSpeedKeyVision-v1.0.3-win64.zip";
+        let info = UpdateInfo {
+            version: "1.0.3".to_owned(),
+            tag: "v1.0.3".to_owned(),
+            html_url: "https://github.com/bg20255/QQSpeedKeyVision/releases/tag/v1.0.3".to_owned(),
+            asset_url: Some(original.to_owned()),
+            local_archive: None,
+            asset_size: None,
+            asset_sha256: None,
+        };
+        let sources = archive_sources(&info);
+        assert_eq!(sources.len(), MIRROR_PREFIXES.len() + 1);
+        for (prefix, source) in MIRROR_PREFIXES.iter().zip(&sources) {
+            let ArchiveSource::Remote(url) = source else {
+                panic!("mirror source should be remote");
+            };
+            assert_eq!(url, &format!("{prefix}{original}"));
+        }
+        let ArchiveSource::Remote(last) = sources.last().expect("fallback") else {
+            panic!("fallback should be remote");
+        };
+        assert_eq!(last, original);
+    }
+
+    #[test]
+    fn local_archive_is_the_only_source_when_present() {
+        let info = UpdateInfo {
+            version: "1.0.3".to_owned(),
+            tag: "v1.0.3".to_owned(),
+            html_url: "https://example.invalid".to_owned(),
+            asset_url: Some("https://example.invalid/a.zip".to_owned()),
+            local_archive: Some(PathBuf::from(r"C://temp//a.zip")),
+            asset_size: None,
+            asset_sha256: None,
+        };
+        let sources = archive_sources(&info);
+        assert_eq!(sources.len(), 1);
+        assert!(
+            matches!(&sources[0], ArchiveSource::Local(p) if p == Path::new(r"C://temp//a.zip"))
+        );
     }
 
     #[test]

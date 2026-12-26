@@ -27,3 +27,6 @@ pub const MSG_OPEN_ABOUT: u32 = WM_APP + 11;
 /// An update helper is waiting to replace files; persist and exit the app so
 /// it can swap the executable and relaunch.
 pub const MSG_EXIT_FOR_UPDATE: u32 = WM_APP + 12;
+/// Startup hook asking the About window to run its update check in the
+/// background (enabled by the "自动检查更新" option).
+pub const MSG_AUTO_UPDATE_CHECK: u32 = WM_APP + 13;

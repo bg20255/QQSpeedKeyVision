@@ -6,8 +6,9 @@ use crate::core::config::{
     ConfigStore, InteractionMode, LaunchOptions, SCALE_MAX, SCALE_MIN, StorageLayout,
 };
 use crate::core::messages::{
-    MSG_APPLY_CONFIG, MSG_CAPTURED, MSG_CONTEXT_MENU, MSG_EXIT_FOR_UPDATE, MSG_KEY_DOWN,
-    MSG_KEY_UP, MSG_MENU_OPEN, MSG_OPEN_ABOUT, MSG_OPEN_SETTINGS, MSG_OVERLAY_MOVED, MSG_TRAY,
+    MSG_APPLY_CONFIG, MSG_AUTO_UPDATE_CHECK, MSG_CAPTURED, MSG_CONTEXT_MENU, MSG_EXIT_FOR_UPDATE,
+    MSG_KEY_DOWN, MSG_KEY_UP, MSG_MENU_OPEN, MSG_OPEN_ABOUT, MSG_OPEN_SETTINGS, MSG_OVERLAY_MOVED,
+    MSG_TRAY,
 };
 use crate::core::session::Session;
 use crate::platform::keyboard_hook::KeyboardHook;
@@ -165,6 +166,12 @@ impl QSpeedApp {
             );
         }
 
+        if config.auto_check_update {
+            unsafe {
+                let _ = PostMessageW(Some(msg_hwnd), MSG_AUTO_UPDATE_CHECK, WPARAM(0), LPARAM(0));
+            }
+        }
+
         log::info!("message loop started");
         let mut msg = MSG::default();
         loop {
@@ -293,6 +300,10 @@ impl QSpeedApp {
                 unsafe {
                     PostQuitMessage(0);
                 }
+                LRESULT(0)
+            }
+            MSG_AUTO_UPDATE_CHECK => {
+                self.about.borrow_mut().start_auto_check();
                 LRESULT(0)
             }
             WM_HOTKEY => {
