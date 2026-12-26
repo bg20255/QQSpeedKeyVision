@@ -257,13 +257,12 @@ impl Overlay {
         self.dpi = dpi_scale(self.hwnd);
         let (width, height) = self.physical_size();
         self.rebuild_for_size(width, height);
-        let area = work_area(self.hwnd);
         let (x, y) = match (config.x, config.y) {
-            (Some(x), Some(y)) => clamp_to_area(x, y, width, height, area),
-            _ => {
-                let p = crate::platform::window::primary_work_area();
-                clamp_to_area(p.right - width - 24, p.top + 18, width, height, area)
+            (Some(x), Some(y)) => {
+                let area = work_area(self.hwnd);
+                clamp_to_area(x, y, width, height, area)
             }
+            _ => self.default_position(),
         };
         self.move_resize(x, y, width, height);
         self.apply_z_order();
@@ -272,6 +271,32 @@ impl Overlay {
         unsafe {
             SetTimer(Some(self.hwnd), TIMER_HOVER, HOVER_POLL_MS, None);
         }
+    }
+
+    /// Initial placement used when no saved position exists: bottom-right of
+    /// the primary work area, clear of the taskbar.
+    fn default_position(&self) -> (i32, i32) {
+        let (width, height) = self.physical_size();
+        let area = crate::platform::window::primary_work_area();
+        clamp_to_area(
+            area.right - width - 24,
+            area.bottom - height - 24,
+            width,
+            height,
+            area,
+        )
+    }
+
+    /// Move back to the default bottom-right placement (used after restoring
+    /// default settings) and return the resulting screen coordinates.
+    pub fn reset_to_default_position(&mut self) -> (i32, i32) {
+        let (width, height) = self.physical_size();
+        let (x, y) = self.default_position();
+        self.move_resize(x, y, width, height);
+        if self.visible {
+            self.render();
+        }
+        (x, y)
     }
 
     fn base_logical_size(&self) -> (f32, f32) {

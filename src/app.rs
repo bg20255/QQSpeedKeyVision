@@ -318,8 +318,19 @@ impl QSpeedApp {
     }
 
     fn apply_and_persist(&mut self) {
-        let config = self.session.borrow().config.clone();
-        self.overlay.borrow_mut().apply_config(&config.window);
+        let (window, needs_default) = {
+            let session = self.session.borrow();
+            let needs_default =
+                session.config.window.x.is_none() || session.config.window.y.is_none();
+            (session.config.window.clone(), needs_default)
+        };
+        self.overlay.borrow_mut().apply_config(&window);
+        if needs_default {
+            let (x, y) = self.overlay.borrow_mut().reset_to_default_position();
+            let mut session = self.session.borrow_mut();
+            session.config.window.x = Some(x);
+            session.config.window.y = Some(y);
+        }
         self.persist();
     }
 
