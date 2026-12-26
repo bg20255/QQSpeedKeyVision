@@ -51,6 +51,7 @@ const IDC_REPO: usize = 510;
 const IDC_UPDATE: usize = 511;
 const IDC_FEEDBACK: usize = 512;
 const IDC_GROUP: usize = 513;
+const IDC_OPEN_APP: usize = 515;
 const IDC_CONFIG_PATH: usize = 520;
 const IDC_CONFIG_COPY: usize = 521;
 const IDC_CONFIG_OPEN: usize = 522;
@@ -294,6 +295,7 @@ impl AboutWindow {
         ctl::button(h, "GitHub 仓库", IDC_REPO, 20, 76, 112, 28, f);
         ctl::button(h, "检查更新", IDC_UPDATE, 142, 76, 100, 28, f);
         ctl::button(h, "反馈 / 提建议", IDC_FEEDBACK, 252, 76, 118, 28, f);
+        ctl::button(h, "打开程序目录", IDC_OPEN_APP, 380, 76, 128, 28, f);
 
         ctl::group(h, "运行环境与路径", IDC_GROUP, 14, 116, 532, 124, f);
         ctl::label(h, "配置", 0, 28, 137, 40, 18, f);
@@ -368,6 +370,21 @@ impl AboutWindow {
         }
     }
 
+    fn open_program_location(&mut self) {
+        match std::env::current_exe() {
+            Ok(exe) => {
+                if let Err(err) = reveal_in_explorer(&exe) {
+                    log::warn!("reveal {} failed: {err:#}", exe.display());
+                    self.set_hint("打开失败");
+                }
+            }
+            Err(err) => {
+                log::warn!("resolve current executable failed: {err}");
+                self.set_hint("打开失败");
+            }
+        }
+    }
+
     fn on_command(&mut self, id: usize, code: u32) {
         if code != BN_CLICKED {
             return;
@@ -376,6 +393,7 @@ impl AboutWindow {
             IDC_REPO => self.open_link(REPO_URL),
             IDC_UPDATE => self.start_update_check(),
             IDC_FEEDBACK => self.open_link(ISSUES_URL),
+            IDC_OPEN_APP => self.open_program_location(),
             IDC_CONFIG_COPY => {
                 if let Some(path) = self.path_of(true) {
                     self.copy_value(path.display().to_string(), "已复制配置路径");

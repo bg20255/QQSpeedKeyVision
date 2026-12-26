@@ -97,9 +97,9 @@ pub fn prepare_update(
     report: &dyn Fn(UpdateProgress),
 ) -> Result<PreparedUpdate> {
     ensure_not_cancelled(cancel)?;
-    let Some(url) = info.asset_url.as_deref() else {
+    if info.local_archive.is_none() && info.asset_url.is_none() {
         bail!("release has no downloadable zip archive");
-    };
+    }
     let root = update_root();
     if root.exists() {
         // Clears stale archives, staging directories and an old helper copy.
@@ -110,7 +110,11 @@ pub fn prepare_update(
     let archive = base.join(format!("QSpeedKeyVision-v{}-win64.zip", info.version));
     let result = (|| -> Result<()> {
         fs::create_dir_all(&staged).with_context(|| format!("create {}", staged.display()))?;
-        download_archive(url, &archive, info.asset_size, cancel, report)?;
+        if let Some(local) = info.local_archive.as_deref() {
+            copy_local_archive(local, &archive, info.asset_size, cancel, report)?;
+        } else if let Some(url) = info.asset_url.as_deref() {
+            download_archive(url, &archive, info.asset_size, cancel, report)?;
+        }
         ensure_not_cancelled(cancel)?;
         report(UpdateProgress::Verifying);
         if let Some(expected) = info.asset_sha256.as_deref() {
@@ -327,6 +331,52 @@ fn tar_executable() -> PathBuf {
         .map(|root| PathBuf::from(root).join("System32").join("tar.exe"))
         .filter(|path| path.is_file())
         .unwrap_or_else(|| PathBuf::from("tar.exe"))
+}
+
+/// Copy a local update archive (local feed mode) while reporting the same
+/// progress events as a network download.
+fn copy_local_archive(
+    src: &Path,
+    dest: &Path,
+    expected_size: Option<u64>,
+    cancel: &AtomicBool,
+    report: &dyn Fn(UpdateProgress),
+) -> Result<()> {
+    let total = expected_size.filter(|value| *value > 0).or_else(|| {
+        fs::metadata(src)
+            .ok()
+            .map(|meta| meta.len())
+            .filter(|len| *len > 0)
+    });
+    let mut input =
+        fs::File::open(src).with_context(|| format!("open update archive {}", src.display()))?;
+    let mut output =
+        fs::File::create(dest).with_context(|| format!("create {}", dest.display()))?;
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut received: u64 = 0;
+    report(UpdateProgress::Downloading { received: 0, total });
+    loop {
+        ensure_not_cancelled(cancel)?;
+        let read = input.read(&mut buffer).context("read update archive")?;
+        if read == 0 {
+            break;
+        }
+        output
+            .write_all(&buffer[..read])
+            .context("write update archive")?;
+        received += read as u64;
+        report(UpdateProgress::Downloading { received, total });
+    }
+    output.flush().context("flush update archive")?;
+    if received == 0 {
+        bail!("update archive is empty");
+    }
+    if let Some(total) = total
+        && received != total
+    {
+        bail!("update archive size mismatch (expected {total}, got {received})");
+    }
+    Ok(())
 }
 
 fn download_archive(

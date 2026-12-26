@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::cmp::Ordering;
 use std::ffi::c_void;
+use std::path::{Path, PathBuf};
 use windows::Win32::Networking::WinHttp::{
     INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE,
     WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS, WINHTTP_OPTION_URL,
@@ -23,6 +24,9 @@ const MAX_BODY_BYTES: usize = 256 * 1024;
 const ARCHIVE_PREFIX: &str = "QSpeedKeyVision";
 const REPO_SLUG: &str = "bg20255/QQSpeedKeyVision";
 const RELEASES_PAGE_PATH: &str = "/bg20255/QQSpeedKeyVision/releases/latest";
+const FEED_ENV: &str = "QSPEED_UPDATE_FEED";
+const FEED_DIR_NAME: &str = "update-feed";
+const FEED_MANIFEST: &str = "latest.json";
 const HTTP_HEADERS: &str = "Accept: application/vnd.github+json\r\nUser-Agent: QSpeedKeyVision\r\nX-GitHub-Api-Version: 2022-11-28\r\n";
 
 /// Downloadable release information resolved from the GitHub API.
@@ -36,6 +40,8 @@ pub struct UpdateInfo {
     pub html_url: String,
     /// Direct download URL of the Windows zip archive, when published.
     pub asset_url: Option<String>,
+    /// Local archive path when the update came from a local feed directory.
+    pub local_archive: Option<PathBuf>,
     /// Expected archive size in bytes.
     pub asset_size: Option<u64>,
     /// Expected lowercase hex SHA-256 of the archive (GitHub asset digest).
@@ -53,8 +59,31 @@ pub enum UpdateStatus {
     Failed(String),
 }
 
+/// Resolve a local update feed directory: the `QSPEED_UPDATE_FEED`
+/// environment variable, or an `update-feed` folder beside the executable.
+pub fn local_feed_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os(FEED_ENV) {
+        let path = PathBuf::from(dir);
+        if path.join(FEED_MANIFEST).is_file() {
+            return Some(path);
+        }
+    }
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?.join(FEED_DIR_NAME);
+    if dir.join(FEED_MANIFEST).is_file() {
+        Some(dir)
+    } else {
+        None
+    }
+}
+
 /// Query the latest published release and compare it with `current_version`.
+/// A local feed (if present) takes precedence over the GitHub API.
 pub fn check_for_update(current_version: &str) -> UpdateStatus {
+    if let Some(dir) = local_feed_dir() {
+        log::info!("using local update feed {}", dir.display());
+        return check_local_feed(&dir, current_version);
+    }
     let api_error = match latest_release_body() {
         Ok(body) => match parse_release(&body, current_version) {
             UpdateStatus::Failed(reason) => reason,
@@ -170,6 +199,7 @@ fn latest_release_via_redirect(current_version: &str) -> Result<UpdateStatus> {
         asset_url: Some(format!(
             "https://github.com/{REPO_SLUG}/releases/download/{tag}/{ARCHIVE_PREFIX}-{tag}-win64.zip"
         )),
+        local_archive: None,
         asset_size: None,
         asset_sha256: None,
     }))
@@ -208,6 +238,7 @@ fn parse_release(body: &[u8], current_version: &str) -> UpdateStatus {
         tag: tag.to_owned(),
         html_url: html_url.to_owned(),
         asset_url: asset.as_ref().map(|a| a.url.clone()),
+        local_archive: None,
         asset_size: asset.as_ref().and_then(|a| a.size),
         asset_sha256: asset.and_then(|a| a.sha256),
     })
@@ -242,6 +273,38 @@ fn select_archive(release: &Value, version: &str) -> Option<Archive> {
         .and_then(|digest| digest.strip_prefix("sha256:"))
         .map(str::to_ascii_lowercase);
     Some(Archive { url, size, sha256 })
+}
+
+fn check_local_feed(dir: &Path, current_version: &str) -> UpdateStatus {
+    let manifest = dir.join(FEED_MANIFEST);
+    let body = match std::fs::read(&manifest) {
+        Ok(body) => body,
+        Err(err) => {
+            return UpdateStatus::Failed(format!("cannot read {}: {err}", manifest.display()));
+        }
+    };
+    match parse_release(&body, current_version) {
+        UpdateStatus::Newer(mut info) => {
+            let Some(url) = info.asset_url.take() else {
+                return UpdateStatus::Failed("local update feed has no archive name".to_owned());
+            };
+            let candidate = PathBuf::from(&url);
+            let archive = if candidate.is_absolute() {
+                candidate
+            } else {
+                dir.join(candidate)
+            };
+            if !archive.is_file() {
+                return UpdateStatus::Failed(format!(
+                    "local update archive is missing: {}",
+                    archive.display()
+                ));
+            }
+            info.local_archive = Some(archive);
+            UpdateStatus::Newer(info)
+        }
+        other => other,
+    }
 }
 
 /// Compare a release tag (with or without a leading `v`) against the local
@@ -498,6 +561,45 @@ mod tests {
             tag_from_release_url("https://github.com/bg20255/QQSpeedKeyVision/releases"),
             None
         );
+    }
+
+    #[test]
+    fn local_feed_resolves_relative_archive_beside_manifest() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("qskv-feed-test-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("feed dir");
+        std::fs::write(
+            dir.join("latest.json"),
+            br#"{
+                "tag_name": "v9.9.9",
+                "html_url": "https://example.invalid/releases/tag/v9.9.9",
+                "assets": [{
+                    "name": "QSpeedKeyVision-v9.9.9-win64.zip",
+                    "size": 42,
+                    "browser_download_url": "QSpeedKeyVision-v9.9.9-win64.zip",
+                    "digest": "sha256:AABB"
+                }]
+            }"#,
+        )
+        .expect("manifest");
+        std::fs::write(dir.join("QSpeedKeyVision-v9.9.9-win64.zip"), b"x").expect("archive");
+        let status = check_local_feed(&dir, "1.0.2");
+        let UpdateStatus::Newer(info) = status else {
+            panic!("expected newer release, got {status:?}");
+        };
+        assert_eq!(info.version, "9.9.9");
+        assert_eq!(
+            info.local_archive.as_deref(),
+            Some(dir.join("QSpeedKeyVision-v9.9.9-win64.zip").as_path())
+        );
+        assert_eq!(info.asset_size, Some(42));
+        assert_eq!(info.asset_sha256.as_deref(), Some("aabb"));
+        assert_eq!(check_local_feed(&dir, "9.9.9"), UpdateStatus::UpToDate);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -30,10 +30,11 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClientRect, GetSystemMetrics,
-    GetWindowLongPtrW, IDC_ARROW, LoadCursorW, LoadIconW, PostMessageW, RegisterClassExW,
-    SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOWNORMAL, SetForegroundWindow, SetWindowLongPtrW,
-    ShowWindow, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_HSCROLL, WM_NCDESTROY,
-    WM_PAINT, WNDCLASSEXW, WS_CAPTION, WS_OVERLAPPED, WS_SYSMENU,
+    GetWindowLongPtrW, IDC_ARROW, IDYES, LoadCursorW, LoadIconW, MB_DEFBUTTON2, MB_ICONWARNING,
+    MB_YESNO, MessageBoxW, PostMessageW, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE,
+    SW_SHOWNORMAL, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, WM_CLOSE, WM_COMMAND,
+    WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_HSCROLL, WM_NCDESTROY, WM_PAINT, WNDCLASSEXW, WS_CAPTION,
+    WS_OVERLAPPED, WS_SYSMENU,
 };
 use windows::core::PCWSTR;
 
@@ -446,6 +447,9 @@ impl SettingsWindow {
         }
         match id {
             IDC_RESET_KEYS => {
+                if !self.confirm("确定要恢复默认按键映射吗？") {
+                    return;
+                }
                 self.session.borrow_mut().reset_bindings();
                 self.refresh_all();
                 self.set_info("已恢复默认按键映射");
@@ -479,6 +483,11 @@ impl SettingsWindow {
                 }
             }
             IDC_RESET_ALL => {
+                if !self.confirm(
+                    "确定要恢复全部默认设置吗？\n键位映射、缩放、透明度、窗口位置、置顶与锁定模式都会重置。",
+                ) {
+                    return;
+                }
                 let config = Config::default();
                 self.session.borrow_mut().replace_config(config);
                 self.refresh_all();
@@ -491,6 +500,20 @@ impl SettingsWindow {
             IDC_CLOSE => self.hide(),
             _ => {}
         }
+    }
+
+    fn confirm(&self, message: &str) -> bool {
+        let body = window::wide(message);
+        let title = window::wide("恢复默认设置");
+        let result = unsafe {
+            MessageBoxW(
+                Some(self.hwnd),
+                PCWSTR(body.as_ptr()),
+                PCWSTR(title.as_ptr()),
+                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+            )
+        };
+        result == IDYES
     }
 
     fn on_hscroll(&mut self, lparam: LPARAM) {
