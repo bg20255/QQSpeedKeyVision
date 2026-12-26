@@ -13,6 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const SCHEMA_VERSION: u32 = 5;
 pub const SCALE_MIN: f32 = 0.20;
 pub const SCALE_MAX: f32 = 2.00;
+pub const SCALE_DEFAULT: f32 = 0.65;
 pub const OPACITY_MIN: f32 = 0.30;
 
 /// How the overlay reacts to the mouse.
@@ -43,7 +44,7 @@ impl Default for WindowConfig {
         Self {
             x: None,
             y: None,
-            scale: 1.0,
+            scale: SCALE_DEFAULT,
             opacity: 1.0,
             mode: InteractionMode::Edit,
             always_on_top: true,
@@ -75,7 +76,7 @@ impl Config {
     pub fn sanitised(mut self) -> Self {
         self.schema = SCHEMA_VERSION;
         self.bindings = KeyMap::from_bindings(&self.bindings).to_bindings();
-        self.window.scale = clamp_finite(self.window.scale, SCALE_MIN, SCALE_MAX, 1.0);
+        self.window.scale = clamp_finite(self.window.scale, SCALE_MIN, SCALE_MAX, SCALE_DEFAULT);
         self.window.opacity = clamp_finite(self.window.opacity, OPACITY_MIN, 1.0, 1.0);
         self
     }
@@ -413,7 +414,8 @@ mod tests {
     fn defaults_are_sane() {
         let cfg = Config::default().sanitised();
         assert_eq!(cfg.schema, SCHEMA_VERSION);
-        assert_eq!(cfg.window.scale, 1.0);
+        assert_eq!(cfg.window.scale, SCALE_DEFAULT);
+        assert_eq!(cfg.window.scale, 0.65);
         assert_eq!(cfg.window.mode, InteractionMode::Edit);
         assert!(cfg.window.always_on_top);
         assert_eq!(cfg.bindings.len(), BindSlot::ALL.len());
@@ -426,7 +428,7 @@ mod tests {
         cfg.window.opacity = 5.0;
         cfg.bindings.insert(BindSlot::DriftShift, 0);
         let cfg = cfg.sanitised();
-        assert_eq!(cfg.window.scale, 1.0);
+        assert_eq!(cfg.window.scale, SCALE_DEFAULT);
         assert_eq!(cfg.window.opacity, 1.0);
         // 0 means "explicitly empty" rather than falling back to the default.
         assert_eq!(cfg.bindings[&BindSlot::DriftShift], 0);
