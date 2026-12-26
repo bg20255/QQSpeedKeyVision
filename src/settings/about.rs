@@ -35,7 +35,7 @@ use windows::core::PCWSTR;
 const CLASS_NAME: &str = "QSpeedKeyVisionAboutWindow";
 const TITLE: &str = "关于 QSpeedKeyVision";
 const CLIENT_W: i32 = 560;
-const CLIENT_H: i32 = 328;
+const CLIENT_H: i32 = 334;
 
 const REPO_URL: &str = "https://github.com/bg20255/QQSpeedKeyVision";
 const ISSUES_URL: &str = "https://github.com/bg20255/QQSpeedKeyVision/issues";
@@ -47,6 +47,7 @@ const WM_UPDATE_EVENT: u32 = WM_APP + 0x41;
 const IDC_ICON: usize = 500;
 const IDC_TITLE: usize = 501;
 const IDC_TAGLINE: usize = 502;
+const IDC_FEEDBACK_HINT: usize = 503;
 const IDC_REPO: usize = 510;
 const IDC_UPDATE: usize = 511;
 const IDC_FEEDBACK: usize = 512;
@@ -280,41 +281,51 @@ impl AboutWindow {
             .map(|handle| HICON(handle.0))
             .unwrap_or_default();
 
-        ctl::icon(h, icon, IDC_ICON, 20, 18, 32, 32);
-        ctl::label(h, &title, IDC_TITLE, 62, 15, 320, 26, self.title_font);
+        ctl::icon(h, icon, IDC_ICON, 20, 16, 32, 32);
+        ctl::label(h, &title, IDC_TITLE, 62, 12, 320, 26, self.title_font);
         ctl::label(
             h,
             "本项目开源免费。通过付费渠道获取的，请向对方申请退款。",
             IDC_TAGLINE,
             62,
-            44,
+            40,
             420,
             18,
             f,
         );
-        ctl::button(h, "GitHub 仓库", IDC_REPO, 20, 76, 112, 28, f);
-        ctl::button(h, "检查更新", IDC_UPDATE, 142, 76, 100, 28, f);
-        ctl::button(h, "反馈 / 提建议", IDC_FEEDBACK, 252, 76, 118, 28, f);
-        ctl::button(h, "打开程序目录", IDC_OPEN_APP, 380, 76, 128, 28, f);
+        ctl::label(
+            h,
+            "欢迎通过 Issues 反馈使用问题与改进建议，帮助项目持续完善。",
+            IDC_FEEDBACK_HINT,
+            62,
+            58,
+            470,
+            18,
+            f,
+        );
+        ctl::button(h, "GitHub 仓库", IDC_REPO, 20, 84, 112, 28, f);
+        ctl::button(h, "检查更新", IDC_UPDATE, 142, 84, 100, 28, f);
+        ctl::button(h, "反馈 / 提建议", IDC_FEEDBACK, 252, 84, 118, 28, f);
+        ctl::button(h, "打开程序目录", IDC_OPEN_APP, 380, 84, 128, 28, f);
 
-        ctl::group(h, "运行环境与路径", IDC_GROUP, 14, 116, 532, 124, f);
-        ctl::label(h, "配置", 0, 28, 137, 40, 18, f);
-        ctl::path_field(h, IDC_CONFIG_PATH, 72, 134, 352, 24, f);
-        ctl::button(h, "复制", IDC_CONFIG_COPY, 430, 133, 48, 26, f);
-        ctl::button(h, "打开", IDC_CONFIG_OPEN, 484, 133, 48, 26, f);
+        ctl::group(h, "运行环境与路径", IDC_GROUP, 14, 122, 532, 124, f);
+        ctl::label(h, "配置", 0, 28, 143, 40, 18, f);
+        ctl::path_field(h, IDC_CONFIG_PATH, 72, 140, 352, 24, f);
+        ctl::button(h, "复制", IDC_CONFIG_COPY, 430, 139, 48, 26, f);
+        ctl::button(h, "打开", IDC_CONFIG_OPEN, 484, 139, 48, 26, f);
 
-        ctl::label(h, "日志", 0, 28, 171, 40, 18, f);
-        ctl::path_field(h, IDC_LOG_PATH, 72, 168, 352, 24, f);
-        ctl::button(h, "复制", IDC_LOG_COPY, 430, 167, 48, 26, f);
-        ctl::button(h, "打开", IDC_LOG_OPEN, 484, 167, 48, 26, f);
+        ctl::label(h, "日志", 0, 28, 177, 40, 18, f);
+        ctl::path_field(h, IDC_LOG_PATH, 72, 174, 352, 24, f);
+        ctl::button(h, "复制", IDC_LOG_COPY, 430, 173, 48, 26, f);
+        ctl::button(h, "打开", IDC_LOG_OPEN, 484, 173, 48, 26, f);
 
-        ctl::label(h, "", IDC_STATUS, 28, 200, 504, 18, f);
+        ctl::label(h, "", IDC_STATUS, 28, 206, 504, 18, f);
 
-        ctl::label(h, "", IDC_HINT, 20, 246, 520, 18, f);
-        let progress = ctl::progress_bar(h, IDC_PROGRESS, 20, 268, 520, 10);
+        ctl::label(h, "", IDC_HINT, 20, 252, 520, 18, f);
+        let progress = ctl::progress_bar(h, IDC_PROGRESS, 20, 274, 520, 10);
         ctl::show(progress, false);
-        ctl::button(h, "复制诊断信息", IDC_DIAG_COPY, 20, 288, 124, 28, f);
-        ctl::button(h, "关闭", IDC_CLOSE, 452, 288, 88, 28, f);
+        ctl::button(h, "复制诊断信息", IDC_DIAG_COPY, 20, 294, 124, 28, f);
+        ctl::button(h, "关闭", IDC_CLOSE, 452, 294, 88, 28, f);
     }
 
     fn refresh(&self, info: &AboutInfo) {
