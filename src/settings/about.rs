@@ -3,6 +3,7 @@
 //! diagnostics block for issue reports.
 
 use super::controls as ctl;
+use super::update_prompt::{UpdatePrompt, WM_UPDATE_DECISION};
 use crate::core::messages::MSG_EXIT_FOR_UPDATE;
 use crate::platform::update::{UpdateInfo, UpdateStatus, check_for_update};
 use crate::platform::updater::{self, PreparedUpdate, UpdateProgress};
@@ -24,10 +25,11 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClientRect, GetSystemMetrics,
-    GetWindowLongPtrW, HICON, IDC_ARROW, IMAGE_ICON, LR_DEFAULTCOLOR, LoadCursorW, LoadIconW,
-    LoadImageW, PostMessageW, PostQuitMessage, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE,
-    SW_SHOWNORMAL, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, WM_APP, WM_CLOSE,
-    WM_COMMAND, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_NCDESTROY, WM_PAINT, WNDCLASSEXW, WS_CAPTION,
+    GetWindowLongPtrW, HICON, IDC_ARROW, IDYES, IMAGE_ICON, LR_DEFAULTCOLOR, LoadCursorW,
+    LoadIconW, LoadImageW, MB_DEFBUTTON2, MB_ICONQUESTION, MB_YESNO, MessageBoxW, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOWNORMAL,
+    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, WM_APP, WM_CLOSE, WM_COMMAND,
+    WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_NCDESTROY, WM_PAINT, WNDCLASSEXW, WS_CAPTION,
     WS_OVERLAPPED, WS_SYSMENU,
 };
 use windows::core::PCWSTR;
@@ -167,6 +169,10 @@ pub struct AboutWindow {
     generation: u64,
     cancel: Option<Arc<AtomicBool>>,
     update_version: Option<String>,
+    /// Newer release found and waiting for the user's decision.
+    pending: Option<UpdateInfo>,
+    /// Confirmation window shown while `pending` is set.
+    prompt: Option<Rc<RefCell<UpdatePrompt>>>,
 }
 
 static REGISTER_CLASS: Once = Once::new();
@@ -228,6 +234,8 @@ impl AboutWindow {
             generation: 0,
             cancel: None,
             update_version: None,
+            pending: None,
+            prompt: None,
         }));
         let ptr = Rc::as_ptr(&window) as isize;
         unsafe {
@@ -254,7 +262,11 @@ impl AboutWindow {
     }
 
     fn hide(&mut self) {
-        self.cancel_update();
+        // While the confirmation window is open, hiding About keeps the
+        // pending update and lets the prompt's decision start it.
+        if self.pending.is_none() {
+            self.cancel_update();
+        }
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
@@ -431,9 +443,9 @@ impl AboutWindow {
         }
     }
 
-    /// Startup auto check: runs the same pipeline as the button without
-    /// requiring the window to be visible. A newer release is downloaded,
-    /// staged and applied automatically, then the app restarts.
+    /// Startup auto check: runs the same check as the button without
+    /// requiring the window to be visible. When a newer release is found,
+    /// the confirmation window asks the user before anything is downloaded.
     pub fn start_auto_check(&mut self) {
         if self.updating {
             return;
@@ -442,9 +454,8 @@ impl AboutWindow {
         self.start_update_check();
     }
 
-    /// Start the automatic update pipeline on a worker thread: check the
-    /// latest release, then download, verify, extract and stage it. Progress
-    /// and results arrive asynchronously through `WM_UPDATE_EVENT`.
+    /// Query the latest release on a worker thread. The result arrives as
+    /// `WM_UPDATE_EVENT`; downloading only starts after user confirmation.
     fn start_update_check(&mut self) {
         if self.updating {
             return;
@@ -452,8 +463,9 @@ impl AboutWindow {
         self.updating = true;
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.cancel = Some(Arc::clone(&cancel));
+        self.cancel = None;
+        self.pending = None;
+        self.prompt = None;
         self.update_version = None;
         ctl::set_text(ctl::control(self.hwnd, IDC_UPDATE), "正在检查…");
         ctl::show(ctl::control(self.hwnd, IDC_PROGRESS), false);
@@ -461,23 +473,7 @@ impl AboutWindow {
         let hwnd = self.hwnd.0 as isize;
         std::thread::spawn(move || match check_for_update(env!("CARGO_PKG_VERSION")) {
             UpdateStatus::Newer(info) => {
-                post_event(hwnd, generation, UpdateEvent::NewVersion(info.clone()));
-                let report = |progress: UpdateProgress| {
-                    post_event(hwnd, generation, UpdateEvent::Progress(progress));
-                };
-                match updater::prepare_update(&info, &cancel, &report) {
-                    Ok(ready) if !cancel.load(Ordering::Relaxed) => {
-                        post_event(hwnd, generation, UpdateEvent::Ready(ready));
-                    }
-                    Ok(_) => {}
-                    Err(err) if cancel.load(Ordering::Relaxed) => {
-                        log::info!("update cancelled: {err:#}");
-                    }
-                    Err(err) => {
-                        log::warn!("update preparation failed: {err:#}");
-                        post_event(hwnd, generation, UpdateEvent::Failed);
-                    }
-                }
+                post_event(hwnd, generation, UpdateEvent::NewVersion(info));
             }
             UpdateStatus::UpToDate => post_event(hwnd, generation, UpdateEvent::UpToDate),
             UpdateStatus::Failed(reason) => {
@@ -487,15 +483,94 @@ impl AboutWindow {
         });
     }
 
+    /// Show the confirmation window for a newly found release.
+    fn confirm_update(&mut self, info: UpdateInfo) {
+        let version = info.version.clone();
+        ctl::set_text(ctl::control(self.hwnd, IDC_UPDATE), "等待确认…");
+        self.set_hint(&format!("发现新版本 v{version}，等待确认是否更新。"));
+        self.pending = Some(info.clone());
+        match UpdatePrompt::create(self.hwnd, self.hwnd, info, env!("CARGO_PKG_VERSION")) {
+            Ok(prompt) => self.prompt = Some(prompt),
+            Err(err) => {
+                log::warn!("update prompt unavailable: {err:#}");
+                self.prompt = None;
+                if self.ask_plain(&version) {
+                    self.on_update_decision(true);
+                } else {
+                    self.on_update_decision(false);
+                }
+            }
+        }
+    }
+
+    /// Fallback confirmation when the custom prompt window cannot be created.
+    fn ask_plain(&self, version: &str) -> bool {
+        let body = window::wide(&format!(
+            "发现新版本 v{version}（当前版本 v{}）。\n是否立即下载并安装此更新？",
+            env!("CARGO_PKG_VERSION")
+        ));
+        let title = window::wide("发现新版本");
+        let result = unsafe {
+            MessageBoxW(
+                Some(self.hwnd),
+                PCWSTR(body.as_ptr()),
+                PCWSTR(title.as_ptr()),
+                MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+            )
+        };
+        result == IDYES
+    }
+
+    fn on_update_decision(&mut self, accept: bool) {
+        self.prompt = None;
+        let Some(info) = self.pending.take() else {
+            return;
+        };
+        if accept {
+            self.begin_download(info);
+        } else {
+            log::info!("update v{} skipped by user", info.version);
+            self.finish_update(format!("已跳过新版本 v{}", info.version));
+        }
+    }
+
+    /// User accepted the update: download, verify, extract and stage it on a
+    /// worker thread, then report progress through `WM_UPDATE_EVENT`.
+    fn begin_download(&mut self, info: UpdateInfo) {
+        self.updating = true;
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel = Some(Arc::clone(&cancel));
+        self.update_version = Some(info.version.clone());
+        ctl::set_text(ctl::control(self.hwnd, IDC_UPDATE), "正在更新…");
+        ctl::show(ctl::control(self.hwnd, IDC_PROGRESS), true);
+        ctl::set_progress(ctl::control(self.hwnd, IDC_PROGRESS), 0);
+        self.set_hint(&format!("正在下载 v{}…", info.version));
+        let hwnd = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let report = |progress: UpdateProgress| {
+                post_event(hwnd, generation, UpdateEvent::Progress(progress));
+            };
+            match updater::prepare_update(&info, &cancel, &report) {
+                Ok(ready) if !cancel.load(Ordering::Relaxed) => {
+                    post_event(hwnd, generation, UpdateEvent::Ready(ready));
+                }
+                Ok(_) => {}
+                Err(err) if cancel.load(Ordering::Relaxed) => {
+                    log::info!("update cancelled: {err:#}");
+                }
+                Err(err) => {
+                    log::warn!("update preparation failed: {err:#}");
+                    post_event(hwnd, generation, UpdateEvent::Failed);
+                }
+            }
+        });
+    }
+
     fn on_update_event(&mut self, event: UpdateEvent) {
         match event {
-            UpdateEvent::NewVersion(info) => {
-                self.update_version = Some(info.version.clone());
-                ctl::set_text(ctl::control(self.hwnd, IDC_UPDATE), "正在更新…");
-                ctl::show(ctl::control(self.hwnd, IDC_PROGRESS), true);
-                ctl::set_progress(ctl::control(self.hwnd, IDC_PROGRESS), 0);
-                self.set_hint(&format!("发现新版本 v{}，正在下载…", info.version));
-            }
+            UpdateEvent::NewVersion(info) => self.confirm_update(info),
             UpdateEvent::Progress(progress) => self.on_update_progress(progress),
             UpdateEvent::Ready(prepared) => self.apply_prepared(prepared),
             UpdateEvent::UpToDate => {
@@ -576,6 +651,8 @@ impl AboutWindow {
         self.updating = false;
         self.cancel = None;
         self.update_version = None;
+        self.pending = None;
+        self.prompt = None;
         ctl::set_text(ctl::control(self.hwnd, IDC_UPDATE), "检查更新");
         ctl::show(ctl::control(self.hwnd, IDC_PROGRESS), false);
         self.set_hint(&message);
@@ -591,6 +668,8 @@ impl AboutWindow {
         }
         self.updating = false;
         self.update_version = None;
+        self.pending = None;
+        self.prompt = None;
         ctl::set_text(ctl::control(self.hwnd, IDC_UPDATE), "检查更新");
         ctl::show(ctl::control(self.hwnd, IDC_PROGRESS), false);
         self.set_hint("已取消更新");
@@ -609,6 +688,10 @@ impl AboutWindow {
                 if wparam.0 as u64 == self.generation {
                     self.on_update_event(*event);
                 }
+                LRESULT(0)
+            }
+            WM_UPDATE_DECISION => {
+                self.on_update_decision(wparam.0 != 0);
                 LRESULT(0)
             }
             WM_CLOSE => {
@@ -642,6 +725,8 @@ impl Drop for AboutWindow {
         if let Some(cancel) = self.cancel.take() {
             cancel.store(true, Ordering::Relaxed);
         }
+        self.prompt = None;
+        self.pending = None;
         if !self.hwnd.0.is_null() {
             unsafe {
                 SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
@@ -688,7 +773,7 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-fn create_title_font() -> HFONT {
+pub(super) fn create_title_font() -> HFONT {
     let face = window::wide("Microsoft YaHei UI");
     let height = (-19.0 * ctl::ui_scale()).round() as i32;
     unsafe {

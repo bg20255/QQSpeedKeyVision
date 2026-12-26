@@ -6,6 +6,7 @@
 
 mod about;
 mod controls;
+mod update_prompt;
 
 pub use about::{AboutInfo, AboutWindow};
 

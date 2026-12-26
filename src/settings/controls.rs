@@ -19,6 +19,7 @@ pub const WS_TABSTOP: u32 = 0x0001_0000;
 pub const WS_BORDER: u32 = 0x0080_0000;
 
 pub const BS_PUSHBUTTON: u32 = 0x0000_0000;
+pub const BS_DEFPUSHBUTTON: u32 = 0x0000_0001;
 pub const BS_AUTOCHECKBOX: u32 = 0x0000_0003;
 
 pub const SS_LEFT: u32 = 0x0000_0000;
@@ -216,6 +217,31 @@ pub fn button(
         "BUTTON",
         text,
         BS_PUSHBUTTON | WS_TABSTOP,
+        id,
+        x,
+        y,
+        w,
+        h,
+        font,
+    )
+}
+
+/// Push button drawn with the default-action border (primary choice).
+pub fn default_button(
+    parent: HWND,
+    text: &str,
+    id: usize,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    font: HFONT,
+) -> HWND {
+    child(
+        parent,
+        "BUTTON",
+        text,
+        BS_DEFPUSHBUTTON | WS_TABSTOP,
         id,
         x,
         y,
